@@ -1,6 +1,6 @@
 {
   "name": "chx-mindmap",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "description": "An independent local-first mind map editor for Obsidian",
   "license": "MIT",
@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
     "build:browser": "node scripts/build-browser.mjs",
-    "check:release": "node scripts/check-release.mjs"
+    "check:release": "node scripts/check-release.mjs",
+    "lint": "eslint src"
   },
   "dependencies": {
     "docx": "9.5.1",
@@ -21,11 +22,16 @@
     "xml-js": "1.6.11"
   },
   "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@eslint/json": "0.14.0",
     "@types/node": "^22.0.0",
     "esbuild": "^0.25.0",
+    "eslint": "9.39.5",
+    "eslint-plugin-obsidianmd": "0.4.2",
     "obsidian": "^1.8.7",
     "tsx": "^4.19.0",
-    "typescript": "^5.7.0"
+    "typescript": "^5.7.0",
+    "typescript-eslint": "8.72.1"
   },
   "repository": {
     "type": "git",
@@ -39,6 +45,9 @@
     "simple-mind-map": {
       "katex": "0.18.2",
       "uuid": "11.1.1"
+    },
+    "eslint-plugin-obsidianmd": {
+      "moment": "2.31.0"
     }
   }
 }

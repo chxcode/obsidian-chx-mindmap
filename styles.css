@@ -19,3 +19,4 @@
 @media(prefers-reduced-motion:reduce){.mw-flow .smm-line{animation:none}.mw-present .smm-node{transition:none}}
 
 .mw-header{flex-wrap:wrap}.mw-header>.mw-brand,.mw-header>.mw-muted{white-space:nowrap;flex-shrink:0}.mw-header>.mw-status{min-width:0}
+.mw-editor .mw-task{cursor:pointer}.mw-editor .mw-callout{cursor:move}.mw-copy-text{width:100%}

@@ -153,3 +153,58 @@ async function checkRapidEditorClose():Promise<void> {
   window.removeEventListener('unhandledrejection',onRejection);
  }
 }
+
+const domChecks = document.createElement('button');
+domChecks.textContent = '运行 DOM 安全验证';
+document.getElementById('testbar')!.append(domChecks);
+domChecks.onclick = async () => {
+ const result = document.getElementById('result')!;
+ const checks: string[] = [];
+ const fixtureHost = document.createElement('div');
+ fixtureHost.style.cssText = 'position:fixed;inset:0 0 80px;background:white;z-index:2000';
+ document.body.append(fixtureHost);
+ let fixture: MapEditor | undefined;
+ try {
+  const fixtureDoc = createDocument('DOM 安全验证');
+  // The engine migrates older rich-text documents by removing inline styles.
+  // Use its current export version to exercise supported rich-text formatting.
+  fixtureDoc.map.root.smmVersion = '0.14.0-fix.3';
+  const original = '<p><span data-review-text="safe" style="color:rgb(12,34,56);font-size:22px;font-weight:700;position:fixed;background-image:url(data:,marker)">保留样式与文字</span><img src="data:,"/><svg><circle/></svg></p>';
+  fixtureDoc.map.root.data = {...fixtureDoc.map.root.data, richText:true, text:original, mwTask:false, mwCallout:'标注'};
+  fixture = new MapEditor(fixtureHost, fixtureDoc, {onChange:()=>{}, onSave:async()=>{}});
+  await new Promise(resolve=>setTimeout(resolve,250));
+  const text = fixture.canvas.querySelector<HTMLElement>('.smm-richtext-node-wrap [data-review-text="safe"]');
+  if (!text || text.textContent !== '保留样式与文字') throw new Error('净化后富文本内容丢失');
+  const style = getComputedStyle(text);
+  if (style.color !== 'rgb(12, 34, 56)' || style.fontSize !== '22px' || style.fontWeight !== '700') throw new Error('允许的富文本样式丢失');
+  if (text.style.position || text.style.backgroundImage || fixture.canvas.querySelector('.smm-richtext-node-wrap img,.smm-richtext-node-wrap svg')) throw new Error('禁止的富文本样式或标签进入画布');
+  if (fixture.getDocument().map.root.data.text !== original) throw new Error('安全渲染改写了原始导图内容');
+  checks.push('富文本安全样式与原文保留');
+
+  const mini = fixture.mini.querySelector('svg');
+  if (!mini?.querySelector('rect,path') || !mini.getAttribute('viewBox') || mini.getAttribute('width') !== '150' || mini.getAttribute('height') !== '90') throw new Error('真实小地图未生成有效缩放图形');
+  // Exercise our rendering boundary with the real engine output plus harmless
+  // disallowed content. No code runs and no remote resource is requested.
+  const calculate = fixture.engine.miniMap.calculationMiniMap;
+  const snapshot = calculate.call(fixture.engine.miniMap,150,90);
+  fixture.engine.miniMap.calculationMiniMap = () => ({...snapshot,svgHTML:snapshot.svgHTML.replace('</svg>','<foreignObject><p>unsupported markup</p></foreignObject></svg>')});
+  try { (fixture as any).updateMini(); }
+  finally { fixture.engine.miniMap.calculationMiniMap = calculate; }
+  if (fixture.mini.querySelector('foreignObject,p') || !fixture.mini.querySelector('svg rect,svg path')) throw new Error('小地图净化未保留图形或未移除 HTML 内容');
+  checks.push('小地图片段净化与完整缩放');
+
+  const task = fixture.canvas.querySelector<SVGTextElement>('.mw-task');
+  const callout = fixture.canvas.querySelector<SVGTextElement>('.mw-callout');
+  if (!task || !callout || getComputedStyle(task).cursor !== 'pointer' || getComputedStyle(callout).cursor !== 'move') throw new Error(`待办或标注光标失效: ${task ? getComputedStyle(task).cursor : 'missing'} / ${callout ? getComputedStyle(callout).cursor : 'missing'}`);
+  task.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+  fixture.flush();
+  if (fixture.getDocument().map.root.data.mwTask !== true) throw new Error('待办点击未更新状态');
+  checks.push('待办与标注样式及点击行为');
+  result.textContent = 'PASS: '+checks.join(' / ');
+ } catch (error) {
+  result.textContent = 'FAIL: '+checks.join(' / ')+' — '+String(error);
+ } finally {
+  fixture?.destroy();
+  fixtureHost.remove();
+ }
+};

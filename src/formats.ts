@@ -204,7 +204,7 @@ async function exportXmind(doc: MindMapDocument): Promise<Uint8Array> {
   const sheetId = 'chx-mindmap-sheet-1';
   const zip = new JSZip();
   zip.file('content.json', JSON.stringify([{ id: sheetId, class: 'sheet', title: plain(doc.map.root), rootTopic: convert(doc.map.root), extensions: [], topicPositioning: 'fixed', topicOverlapping: 'overlap', coreVersion: '2.100.0' }]));
-  zip.file('metadata.json', JSON.stringify({ creator: { name: 'Chx MindMap', version: '1.0.2' }, dataStructureVersion: '2', activeSheetId: sheetId }));
+  zip.file('metadata.json', JSON.stringify({ creator: { name: 'Chx MindMap', version: '1.0.3' }, dataStructureVersion: '2', activeSheetId: sheetId }));
   zip.file('manifest.json', JSON.stringify({ 'file-entries': { 'content.json': {}, 'metadata.json': {} } }));
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }

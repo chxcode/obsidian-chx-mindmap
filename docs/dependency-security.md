@@ -1,6 +1,14 @@
 # Dependency security review
 
-Reviewed 2026-10-27 for the 1.0.2 public trial release. An audit report is a package inventory signal, not proof of either exploitability or safety.
+Reviewed 2026-10-27 for the 1.0.3 public trial release. An audit report is a package inventory signal, not proof of either exploitability or safety.
+
+## 1.0.3 build and development dependencies
+
+The shared build adapters use JSZip's source modules and native Promise, with a local callback-only scheduler. They remove obsolete dynamic-script and string-execution fallbacks from the bundled JSZip, DOCX and utility dependencies; fixed intrinsic constructors replace runtime constructor compilation. Package versions and source hashes are checked before adaptation, and unexpected source structures stop the build. An AST check rejects script creation and dynamic code execution in both plugin and browser bundles. ZIP format round-trips, DOCX extraction, Promise rejection, scheduler cancellation and ZIP size limits have regression coverage.
+
+The ESLint plugin's development-only Obsidian SDK dependency now resolves Moment 2.31.0 through a scoped override. A clean `npm ci --ignore-scripts` and `npm ls moment --all` confirmed that both SDK dependency trees use 2.31.0. This changes the lint toolchain, not Obsidian's host runtime. `npm run lint` completed with 0 errors and 766 advisory warnings. The full `npm audit` scan, including development dependencies, reported only the two low-severity entries described below, with 0 moderate, high or critical entries; its exit status remains nonzero because those two entries remain.
+
+## Existing runtime dependency protections
 
 - DOMPurify is pinned to 3.4.17. This replaces the previously used 3.3.0 and includes the fix for [GHSA-v9jr-rg53-9pgp](https://github.com/cure53/DOMPurify/security/advisories/GHSA-v9jr-rg53-9pgp).
 - The engine's KaTeX dependency is overridden to 0.18.2, the first patched version for [GHSA-238p-pmpm-9mq7](https://github.com/KaTeX/KaTeX/security/advisories/GHSA-238p-pmpm-9mq7). Formula rendering and edit round-trips are included in the browser harness.

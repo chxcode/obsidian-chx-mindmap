@@ -633,7 +633,7 @@ class CopyTextModal extends Modal {
   onOpen(): void {
     el('h2', this.contentEl, '', this.title);
     el('p', this.contentEl, '', '将以下链接粘贴到笔记。此预览为静态快照；导图修改后可重新导出。');
-    const area = el('textarea', this.contentEl); area.value = this.text; area.readOnly = true; area.style.width = '100%';
+    const area = el('textarea', this.contentEl, 'mw-copy-text'); area.value = this.text; area.readOnly = true;
     button(this.contentEl, '复制链接', async () => { await navigator.clipboard.writeText(this.text); new Notice('链接已复制'); });
   }
   onClose(): void { this.contentEl.empty(); }
