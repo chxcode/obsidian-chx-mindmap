@@ -1,0 +1,44 @@
+{
+  "name": "chx-mindmap",
+  "version": "1.0.2",
+  "private": true,
+  "description": "An independent local-first mind map editor for Obsidian",
+  "license": "MIT",
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "build:browser": "node scripts/build-browser.mjs",
+    "check:release": "node scripts/check-release.mjs"
+  },
+  "dependencies": {
+    "docx": "9.5.1",
+    "dompurify": "3.4.17",
+    "jszip": "3.10.1",
+    "lz-string": "1.5.0",
+    "pdf-lib": "1.17.1",
+    "simple-mind-map": "0.14.0-fix.3",
+    "xml-js": "1.6.11"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "obsidian": "^1.8.7",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chxcode/obsidian-chx-mindmap.git"
+  },
+  "bugs": {
+    "url": "https://github.com/chxcode/obsidian-chx-mindmap/issues"
+  },
+  "homepage": "https://github.com/chxcode/obsidian-chx-mindmap#readme",
+  "overrides": {
+    "simple-mind-map": {
+      "katex": "0.18.2",
+      "uuid": "11.1.1"
+    }
+  }
+}

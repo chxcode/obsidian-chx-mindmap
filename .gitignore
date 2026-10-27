@@ -1,0 +1,16 @@
+# Dependencies and generated output
+node_modules/
+dist/
+build-meta.json
+tests/browser.js
+tests/browser.css
+coverage/
+*.tsbuildinfo
+
+# Local state and credentials
+.DS_Store
+.obsidian/
+.env
+.env.*
+!.env.example
+*.log
