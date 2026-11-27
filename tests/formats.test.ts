@@ -17,6 +17,11 @@ test('native serialization preserves unknown fields and Unicode without mutating
 
 test('public chxmap files round-trip and private legacy maps remain importable', async () => {
   const doc = sample();
+  doc.map.mwFreeTrees = [{
+    id: 'separate', x: 30, y: 48, width: 480, height: 320,
+    map: createDocument('独立主题').map,
+  }];
+  doc.map.root.data.mwCallout = '请复核预算';
   const output = await exportFile('chxmap', doc);
   assert.equal(output.extension, 'chxmap');
   for (const filename of ['example.chxmap', 'private-legacy.mindweave']) {

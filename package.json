@@ -1,6 +1,6 @@
 {
   "name": "chx-mindmap",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "description": "An independent local-first mind map editor for Obsidian",
   "license": "MIT",

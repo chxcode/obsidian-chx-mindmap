@@ -1,3 +1,7 @@
+import {verifyImportHistory, verifyInsertHistory} from './browser-insert-history';
+import {checkWidthDragAndMenuCleanup} from './browser-lifecycle';
+import {verifyCanvasAppearance} from './browser-canvas-appearance';
+import {verifyOutlineEditing} from './browser-outline';
 import {checkDialogKeyboardAndDrafts} from './browser-dialogs';
 import {literalNodeText} from '../src/node-search';
 import {MapEditor} from '../src/editor';
@@ -19,6 +23,8 @@ document.getElementById('checks')!.onclick=async()=>{
   if(!JSON.stringify(editor.getDocument()).includes('自动测试中文节点'))throw new Error('添加节点未进入文档');checks.push('新增节点');
   engine.execCommand('BACK');await new Promise(r=>setTimeout(r,250));if(JSON.stringify(editor.getDocument()).includes('自动测试中文节点'))throw new Error('撤销失败: '+engine.command.activeHistoryIndex+'/'+engine.command.history.length+' histories:'+engine.command.history.map((h:string)=>h.includes('自动测试中文节点')));checks.push('撤销');
   engine.execCommand('FORWARD');await new Promise(r=>setTimeout(r,250));if(!JSON.stringify(editor.getDocument()).includes('自动测试中文节点'))throw new Error('重做失败');checks.push('重做');
+  await verifyInsertHistory();checks.push('新增时的渲染快照、立即撤销与重做');
+  await verifyImportHistory();checks.push('导入含比较符、字面标签、实体和公式的分支，连续两轮撤销重做');
   const svg=await editor.svg();if(!svg.includes('<svg'))throw new Error('SVG导出无内容');checks.push('SVG导出');
   editor.flush();if(!saved)throw new Error('变更未发送至保存层');checks.push('保存回调');
   const beforeCount=JSON.stringify(editor.getDocument()).split('项目计划').length;
@@ -115,6 +121,8 @@ formulaChecks.onclick = async () => {
   checks.push('普通公式渲染与编辑回转');
   fixture.destroy(); fixture = undefined;
 
+  await checkWidthDragAndMenuCleanup();
+  checks.push('节点宽度拖动、取消及焦点菜单关闭清理');
   await checkRapidEditorClose();
   checks.push('排队与进行中渲染关闭清理');
 
@@ -204,6 +212,10 @@ domChecks.onclick = async () => {
   if (replaced.count !== 2 || resultDom.querySelector('strong')?.textContent !== '$&'
     || resultDom.querySelector('p')?.textContent !== '$& $&' || resultDom.querySelector('.ql-formula')?.textContent !== 'A.B'
     || literalNodeText(searchSource, 'BA').count !== 0) throw new Error('富文本字面替换破坏样式、段落或公式');
+  const single = literalNodeText({richText:true, text:'<p><b>学</b><i>习</i> 学习</p>'}, '学习', '读书', 1);
+  if (single.count !== 1 || single.text !== '<p><b>学</b><i>习</i> 读书</p>') {
+    throw new Error('替换单处命中修改了同节点其他文字或格式');
+  }
   checks.push('富文本跨样式字面替换');
 
 
@@ -226,6 +238,7 @@ domChecks.onclick = async () => {
   fixture.flush();
   if (fixture.getDocument().map.root.data.mwTask !== true) throw new Error('待办点击未更新状态');
   checks.push('待办与标注样式及点击行为');
+  checks.push(...await verifyCanvasAppearance());
   result.textContent = 'PASS: '+checks.join(' / ');
  } catch (error) {
   result.textContent = 'FAIL: '+checks.join(' / ')+' — '+String(error);
@@ -233,4 +246,13 @@ domChecks.onclick = async () => {
   fixture?.destroy();
   fixtureHost.remove();
  }
+};
+
+const outlineChecks = document.createElement('button');
+outlineChecks.textContent = '验证跨视图编辑';
+document.getElementById('testbar')!.append(outlineChecks);
+outlineChecks.onclick = async () => {
+  const result = document.getElementById('result')!;
+  try { result.textContent = 'PASS: '+(await verifyOutlineEditing()).join(' / '); }
+  catch (error) { result.textContent = 'FAIL: '+String(error); }
 };

@@ -86,6 +86,7 @@ export function assertBundlePolicy(source, filename = 'bundle.js') {
 }
 
 const adaptedFiles = [
+  ['simple-mind-map', '0.14.0-fix.3', 'src/core/render/node/nodeModifyWidth.js', 'c77ccd1dcd8f8b1c55b6efe250ee73873a1bb415ae295f36fb6b32bb85cc9e38'],
   ['jszip', '3.10.1', 'lib/external.js', '982fed36a600668223d1d0ce8c446f87ccd1f82634df18f206b4a2f4096e31c7'],
   ['jszip', '3.10.1', 'lib/utils.js', 'c77e896a1e47b44939e9dcdc2e05275fd83c1d69ee252089f9a1f44ba8c5cd1d'],
   ['docx', '9.5.1', 'dist/index.mjs', '605e47c33d9098024f8d27f032b643e62542aa7c70f0e531f71b0edc6e5fcda7'],
@@ -104,6 +105,20 @@ export function adaptDependencySource(name, version, relativePath, source) {
   const expected = adaptedFiles.find(row => row[0] === name && row[2] === relativePath);
   if (!expected || expected[1] !== version || createHash('sha256').update(source).digest('hex') !== expected[3]) {
     throw new Error(`Unreviewed dependency source: ${name}@${version}/${relativePath}`);
+  }
+  if (name === 'simple-mind-map') {
+    const idleListeners = [
+      '  this.onDragMousemoveHandle = this.onDragMousemoveHandle.bind(this)',
+      "  window.addEventListener('mousemove', this.onDragMousemoveHandle)",
+      '  this.onDragMouseupHandle = this.onDragMouseupHandle.bind(this)',
+      "  window.addEventListener('mouseup', this.onDragMouseupHandle)",
+      "  this.mindMap.on('node_mouseup', this.onDragMouseupHandle)",
+    ].join('\n');
+    const withoutIdleListeners = replaceOnce(source, idleListeners, '');
+    const handle = replaceOnce(withoutIdleListeners, '      this.isDragHandleMousedown = true',
+      '      this.isDragHandleMousedown = true\n      beginNodeWidthDrag(this)');
+    return 'import {beginNodeWidthDrag} from "chx-node-width-drag";\n' +
+      replaceOnce(handle, "    node.on('mousedown', e => {", "    node.on('mousedown', e => {\n      if (this.isDragHandleMousedown || e.button !== 0) return");
   }
   if (name === 'jszip' && relativePath === 'lib/external.js') return 'module.exports = { Promise: globalThis.Promise };\n';
   if (name === 'jszip') return replaceOnce(source, 'require("setimmediate");', 'var setImmediate = require("chx-build-scheduler");');
@@ -150,6 +165,7 @@ export function browserBuildPolicy() {
         targets.set(path.join(root, relativePath), { name, version, relativePath });
       }
       build.onResolve({ filter: /^jszip$/ }, () => ({ path: path.join(roots.get('jszip'), 'lib/index.js') }));
+      build.onResolve({ filter: /^chx-node-width-drag$/ }, () => ({ path: path.join(scriptDirectory, 'node-width-drag.mjs') }));
       build.onResolve({ filter: /^chx-build-scheduler$/ }, () => ({ path: path.join(scriptDirectory, 'build-policy-scheduler.cjs') }));
       // Matches the existing browser distribution, which has no Node stream adapter.
       build.onResolve({ filter: /^readable-stream$/ }, args => args.importer.startsWith(roots.get('jszip') + path.sep) ? { path: 'no-node-stream', namespace: 'chx-build-policy' } : undefined);

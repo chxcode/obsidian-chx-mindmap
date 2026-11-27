@@ -1,7 +1,7 @@
 {
   "id": "chx-mindmap",
   "name": "Chx MindMap",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "minAppVersion": "1.14.4",
   "description": "Create local mind maps with rich text, layouts, outlines, import and export, and links to notes.",
   "author": "chxcode",

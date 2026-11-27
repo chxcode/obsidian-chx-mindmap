@@ -6,9 +6,9 @@ Chx MindMap is an independent, MIT-licensed mind map editor for desktop Obsidian
 
 Chx MindMap 是一个独立的 Obsidian 桌面思维导图插件，提供中文编辑界面、本地文件保存、多种布局与导入导出。基于 MIT 开源 `simple-mind-map` 引擎，配合独立实现的 Obsidian 界面、格式转换和保存层。
 
-**1.0.4** 包含内容保存、搜索替换、弹窗交互和格式转换修复。桌面版最低要求为 **Obsidian 1.14.4**。已公开的版本可在 [GitHub Releases](https://github.com/chxcode/obsidian-chx-mindmap/releases) 查看。
+**1.0.5** 改进了大纲与表格的节点操作、富文本标题编辑、逐处查找、标注和分栏布局。桌面版最低要求为 **Obsidian 1.14.4**。已公开的版本可在 [GitHub Releases](https://github.com/chxcode/obsidian-chx-mindmap/releases) 查看。
 
-此前的 1.0.3 通过 89 项 Node 测试、26 组真实浏览器检查、类型检查、构建和发布资产检查；本地 ESLint 为 0 errors、766 warnings。历史测试与当前结果分别记录于 [验证记录](docs/validation.md)。
+本版在独立 Obsidian 测试库通过了 11 组独立导图和 6 组 Markdown 内嵌导图验收。[验证记录](docs/validation.md)
 
 ## 安装
 
@@ -34,7 +34,9 @@ Chx MindMap 是一个独立的 Obsidian 桌面思维导图插件，提供中文�
 - 「演示」用左右方向键切换，`Esc` 退出。「填空」隐藏下划线内容，悬停或演示工具栏揭示。
 - 「专注」隐藏工具栏，`Esc` 返回。「惯性拖动」切换画布滑行动效。
 - 「＋ 自由树」新增独立树卡片，可拖动标题、调整右下角尺寸并选择自己的布局。每份文档最多 16 棵；不允许继续嵌套自由树。
-- 顶栏「导入」将文件作为当前节点的分支；命令「导入为新的思维导图」新建文件，保留源文件。
+- 顶栏「导入」选择文件后，可以导入为新图，也可以把主树插入指定节点。含自由树时会显示分支导入将跳过的数量。「导出」中的「Chx MindMap 导图（.chxmap）」可完整备份并直接在库内打开。
+- 在大纲或表格点击一行后，节点操作作用于该行。普通标题可行内修改，带富文本格式或公式的标题点击后使用画布富文本编辑器。
+- 搜索栏支持 Enter 找下一处、Shift+Enter 找上一处。「替换此处」只修改高亮的命中。
 - 命令「在当前笔记插入可编辑导图代码块」插入 `chxmap` 代码块；在阅读视图中编辑并自动回写。代码块可拖动调整高度。
 - 命令「以只读导图预览当前 Markdown」打开实时大纲预览；原文修改后刷新。
 - 命令「将当前导图保存为库内静态 PNG 预览」生成图片，提供可粘贴的 `![[...png]]` 链接。

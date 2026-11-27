@@ -75,13 +75,7 @@ export default class ChxMindMapPlugin extends Plugin {
     this.addCommand({ id: 'export-vault-preview', name: '将当前导图保存为库内静态 PNG 预览', checkCallback: checking => {
       const view = this.app.workspace.getActiveViewOfType(ChxMindMapView);
       if (!view?.editor || !view.file) return false;
-      if (!checking) this.run(async () => {
-        await view.saveNow();
-        const png = await view.editor!.png();
-        const path = await this.uniquePath(view.file!.parent?.path ?? '', `${view.file!.basename}-preview`, 'png');
-        await this.app.vault.createBinary(path, new Uint8Array(png).buffer);
-        new CopyTextModal(this, '静态预览已保存', `![[${path}]]`).open();
-      });
+      if (!checking) this.run(() => this.saveVaultPreview(view));
       return true;
     } });
     this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
@@ -121,6 +115,7 @@ export default class ChxMindMapPlugin extends Plugin {
     return {
       onOpenLink: url => this.openLink(url),
       resolveExportLink: url => url.startsWith('vault://') ? `obsidian://open?vault=${encodeURIComponent(this.app.vault.getName())}&file=${url.slice(8)}` : url,
+      onImportNew: async doc => { await this.createMap(doc); },
       onPickNote: apply => new NotePicker(this, apply).open(),
       onAI: topic => this.generate(topic),
       onNotice: text => new Notice(text),
@@ -190,6 +185,17 @@ export default class ChxMindMapPlugin extends Plugin {
       }
     });
     input.click();
+  }
+
+  async saveVaultPreview(view: ChxMindMapView): Promise<void> {
+    const {file, editor} = view;
+    if (!file || !editor) return;
+    await view.saveNow();
+    if (file !== view.file || editor !== view.editor) throw new Error('导图已切换，请重新导出预览');
+    const png = await editor.png();
+    const path = await this.uniquePath(file.parent?.path ?? '', `${file.basename}-preview`, 'png');
+    await this.app.vault.createBinary(path, new Uint8Array(png).buffer);
+    new CopyTextModal(this, '静态预览已保存', `![[${path}]]`).open();
   }
 
   async conflictCopy(file: TFile, local: string): Promise<string> {
@@ -375,6 +381,7 @@ export class ChxMindMapView extends FileView {
       this.mount.run(this.contentEl, () => {
         this.editor = new MapEditor(this.contentEl, doc, this.plugin.editorOptions({
           onChange: changed => this.changed(changed), onSave: () => this.saveNow(),
+          onVaultPreview: () => this.plugin.saveVaultPreview(this),
           onHistory: () => this.plugin.run(async () => new HistoryModal(this.plugin, file, await this.plugin.readHistory(file.path), text => this.restore(text)).open()),
         }));
         this.suppressChanges = false;

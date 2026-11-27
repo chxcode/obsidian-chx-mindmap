@@ -32,17 +32,27 @@ function textRuns(root: Node): Text[][] {
   return runs;
 }
 
-export function literalNodeText(data: NodeData, query: string, replacement?: string) {
+export function literalNodeText(data: NodeData, query: string, replacement?: string, occurrence?: number) {
   const source = data.text;
   if (!query || !source) return {text:source, count:0};
   if (!data.richText) {
-    const count = offsets(source, query).length;
-    return {text: count && replacement !== undefined ? source.split(query).join(replacement) : source, count};
+    const hits = offsets(source, query);
+    const selected = occurrence === undefined ? hits : hits.slice(occurrence, occurrence + 1);
+    let text = source;
+    if (replacement !== undefined && selected.length) {
+      if (occurrence === undefined) text = source.split(query).join(replacement);
+      else text = source.slice(0, selected[0]) + replacement + source.slice(selected[0] + query.length);
+    }
+    return {text, count:selected.length};
   }
   const fragment = DOMPurify.sanitize(source, {RETURN_DOM_FRAGMENT:true});
   let count = 0;
+  let seen = 0;
   for (const nodes of textRuns(fragment)) {
-    const matches = offsets(nodes.map(node => node.data).join(''), query);
+    const hits = offsets(nodes.map(node => node.data).join(''), query);
+    const local = occurrence === undefined ? undefined : occurrence - seen;
+    const matches = local === undefined ? hits : local >= 0 && local < hits.length ? [hits[local]] : [];
+    seen += hits.length;
     count += matches.length;
     if (!matches.length || replacement === undefined || query === replacement) continue;
     // Work backwards to keep original character offsets stable. Insert the replacement
@@ -86,4 +96,53 @@ export function nodeMatches(root: MapNode, query: string) {
     }
   }
   return matches;
+}
+
+
+// Locate one occurrence in the rendered text without inserting markup into the exported SVG.
+export function renderedMatch(root: Element, query: string, occurrence: number): Range | undefined {
+  for (const run of textRuns(root)) {
+    const found = offsets(run.map(node => node.data).join(''), query);
+    if (occurrence >= found.length) { occurrence -= found.length; continue; }
+    const start = found[occurrence], end = start + query.length;
+    const range = root.ownerDocument.createRange();
+    let offset = 0;
+    for (const text of run) {
+      const next = offset + text.length;
+      if (start >= offset && start < next) range.setStart(text, start - offset);
+      if (end > offset && end <= next) { range.setEnd(text, end - offset); return range; }
+      offset = next;
+    }
+  }
+}
+
+export function matchExcerpt(data: NodeData, query: string, occurrence: number) {
+  const runs = data.richText
+    ? textRuns(DOMPurify.sanitize(data.text, {RETURN_DOM_FRAGMENT:true})).map(run => run.map(node => node.data).join(''))
+    : [data.text];
+  for (const text of runs) {
+    const found = offsets(text, query);
+    if (occurrence >= found.length) { occurrence -= found.length; continue; }
+    const start = found[occurrence], end = start + query.length;
+    return [text.slice(Math.max(0, start - 24), start), query, text.slice(end, end + 24)];
+  }
+  return undefined;
+}
+
+// All editors in one window share its CSS HighlightRegistry. Release just this editor's range.
+export function paintMatch(range: Range) {
+  const win = range.startContainer.ownerDocument?.defaultView as (Window & {
+    CSS?: {highlights?: Map<string, Set<Range>>};
+    Highlight?: new () => Set<Range>;
+  }) | null;
+  const highlights = win?.CSS?.highlights;
+  if (!highlights || !win?.Highlight) return;
+  const name = 'chx-search-hit';
+  const highlight = highlights.get(name) ?? new win.Highlight();
+  highlight.add(range);
+  highlights.set(name, highlight);
+  return () => {
+    highlight.delete(range);
+    if (!highlight.size && highlights.get(name) === highlight) highlights.delete(name);
+  };
 }

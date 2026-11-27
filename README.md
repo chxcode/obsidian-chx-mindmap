@@ -6,7 +6,7 @@ Chx MindMap is an independent, MIT-licensed mind map editor for **desktop Obsidi
 
 Core features are free and require no Chx MindMap account or subscription. Optional AI generation connects to a service you choose, which may require a separate account and payment.
 
-Version **1.0.4** ships with fixes for saving, search and replace, dialogs, and file conversion. Published versions are listed on [GitHub Releases](https://github.com/chxcode/obsidian-chx-mindmap/releases).
+Version **1.0.5** improves outline and table editing, search, annotations, and split-pane layouts. Published versions are listed on [GitHub Releases](https://github.com/chxcode/obsidian-chx-mindmap/releases).
 
 ## Installation
 
@@ -36,10 +36,12 @@ Automatic saving normally runs 800 ms after a change; the delay is configurable.
 
 - **Editing:** rich text, LaTeX formulas, node colors, fonts, shapes, images, note links, notes, descriptions, tags, markers, checkboxes, numbering, summaries, relationship lines and outer frames. A rich-text toolbar appears during text editing.
 - **Views:** 14 engine layouts, seven custom color themes, editable outlines and tables, search/replace, a minimap and undo/redo. Fonts must be available on your computer.
+- **Outline and table editing.** Click a row to select the target for node actions. Plain titles can be edited inline. Formatted titles open in the canvas rich-text editor, preserving emphasis and formulas.
+- **Search and replace.** Type in **搜索** and use Enter or Shift+Enter to move between individual occurrences. **替换此处** changes the highlighted occurrence.
 - **Branch focus:** **聚焦此分支** edits one branch with a separate undo history. Use **退出分支聚焦** to return to the full map.
 - **Presentation:** **演示** uses the left/right arrow keys to move through nodes; `Esc` exits. **填空** hides underlined text, which can be revealed by hovering or using presentation controls. **专注** hides toolbars; `Esc` returns.
 - **Free trees:** **＋ 自由树** adds an independent tree card. Drag its title to move it, resize its lower-right corner, and select its own layout. A document supports up to 16 free trees; free trees cannot contain further free trees.
-- **Import into a branch:** toolbar **导入** inserts a selected file beneath the current node. The command **导入为新的思维导图** imports as a new map and leaves the source file intact.
+- **Import and backup.** Use **导入** to choose a file, then import the whole document as a new map or insert its main tree beneath the named node. The dialog shows how many free trees a branch import skips. In **导出**, select **Chx MindMap 导图（.chxmap）** for an editable backup that includes free trees. Standalone maps also offer a vault PNG with a copyable embed link.
 - **Editable Markdown embed:** **在当前笔记插入可编辑导图代码块** inserts a `chxmap` code block. Edit it in Reading view; changes are written back to the note. Drag the block to adjust its height.
 - **Markdown preview:** **以只读导图预览当前 Markdown** opens a read-only outline of the current Markdown note and refreshes when that note changes.
 - **Static preview:** **将当前导图保存为库内静态 PNG 预览** saves a PNG in the vault and offers a `![[...png]]` link to copy. Re-export it after editing the map to refresh the snapshot.

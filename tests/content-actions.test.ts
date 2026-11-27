@@ -10,6 +10,12 @@ test('literal replacement uses the visible query and never interprets patterns o
   assert.deepEqual(literalNodeText(data,'','anything'),{text:data.text,count:0});
 });
 
+test('one occurrence in a repeated title is replaced literally', () => {
+  const title = {text:'计划.计划.计划'};
+  assert.deepEqual(literalNodeText(title, '计划', '$&', 1), {text:'计划.$&.计划',count:1});
+  assert.deepEqual(literalNodeText(title, '计划', '', 5), {text:title.text,count:0});
+});
+
 test('each search includes current descendants and summaries and drops stale matches',()=>{
   const root={data:{uid:'r',text:'apples',generalization:{uid:'s',text:'berries'}},children:[
     {data:{uid:'x',text:'berries berries'},children:[]}

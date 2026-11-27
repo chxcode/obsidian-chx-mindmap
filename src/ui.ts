@@ -5,8 +5,8 @@ export function button(parent: HTMLElement, text: string, action: () => unknown,
   const b = el('button', parent, 'mw-button', text); b.type = 'button'; b.title = title;
   b.addEventListener('click', event => { event.stopPropagation(); Promise.resolve().then(action).catch(error => alert(error instanceof Error ? error.message : String(error))); }); return b;
 }
-export function select(parent: HTMLElement, options: [string,string][], value: string, action: (value:string)=>void) {
-  const s = el('select',parent); for(const [key,label] of options) { const o=el('option',s,'',label);o.value=key;} s.value=value; s.onchange=()=>action(s.value);return s;
+export function select(parent: HTMLElement, options: [string,string][], value: string, action: (value:string)=>void, label?:string) {
+  const s = el('select',parent); if(label){s.setAttribute('aria-label',label);s.title=label;} for(const [key,label] of options) { const o=el('option',s,'',label);o.value=key;} s.value=value; s.onchange=()=>action(s.value);return s;
 }
 export function field(parent:HTMLElement,label:string,value:string,action:(value:string)=>void,kind='text') {
   const l=el('label',parent,'mw-field');el('span',l,'',label);const input=el('input',l);input.type=kind;input.value=value;input.onchange=()=>action(input.value);return input;
