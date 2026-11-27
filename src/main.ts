@@ -4,12 +4,14 @@ import {
   normalizePath, requestUrl, type MarkdownPostProcessorContext, type ViewStateResult,
 } from 'obsidian';
 import { MapEditor, type EditorOptions } from './editor';
+import { VisibleMount } from './visible-mount';
 import { createDocument, parseDocument, serializeDocument, MAX_INPUT_BYTES, type MindMapDocument } from './model';
 import { importFile } from './formats';
 import { plainText, safeUrl } from './editor-utils';
 import { SaveQueue } from './persistence';
 import { preserveLatestConflict } from './conflict-handler';
 import { prepareEditorSave } from './save-policy';
+import { captureDocument, DraftRecovery, type PendingDocument } from './draft-recovery';
 import { normalizeFenceBody, readChxMapFence, replaceChxMapFence } from './obsidian-fences';
 import { el, button } from './ui';
 
@@ -178,8 +180,14 @@ export default class ChxMindMapPlugin extends Plugin {
       const file = input.files?.[0];
       if (!file) return;
       if (file.size > MAX_INPUT_BYTES) throw new Error('导入文件超过 16 MiB 上限');
-      const doc = await importFile(file.name, new Uint8Array(await file.arrayBuffer()));
-      await this.createMap(doc);
+      let notice = '';
+      const doc = await importFile(file.name, new Uint8Array(await file.arrayBuffer()), message => { notice = message; });
+      const imported = await this.createMap(doc);
+      if (notice) {
+        const view = this.app.workspace.getActiveViewOfType(ChxMindMapView);
+        if (view?.file === imported) view.editor?.setStatus(notice);
+        new Notice(notice, 8000);
+      }
     });
     input.click();
   }
@@ -190,6 +198,24 @@ export default class ChxMindMapPlugin extends Plugin {
     const path = await this.uniquePath(file.parent?.path ?? '', `${file.basename}.conflict-${stamp}`, 'chxmap');
     await this.app.vault.create(path, serializeDocument(doc));
     return path;
+  }
+
+  createDraftRecovery(file: TFile): DraftRecovery {
+    return new DraftRecovery(async (text, previous) => {
+      const prior = previous && this.app.vault.getAbstractFileByPath(previous.path);
+      if (previous && prior instanceof TFile) {
+        let matched = false;
+        if (previous.text === text && await this.app.vault.read(prior) === text) return prior.path;
+        await this.app.vault.process(prior, current => {
+          matched = current === previous.text;
+          return matched ? text : current;
+        });
+        if (matched) return prior.path;
+      }
+      const path = await this.uniquePath(file.parent?.path ?? '', `${file.basename.slice(0, 48)}.recovery-${crypto.randomUUID()}`, 'json');
+      await this.app.vault.create(path, text);
+      return path;
+    });
   }
 
   private async historyPath(path: string): Promise<string> {
@@ -257,11 +283,20 @@ export default class ChxMindMapPlugin extends Plugin {
   }
 }
 
+async function preserveRejectedDraft(draft: PendingDocument, recovery: DraftRecovery): Promise<never> {
+  const path = await recovery.save(draft.text);
+  throw new Error(`${draft.problem}。完整恢复草稿已写入 ${path}；可在当前导图减少图片或节点后保存，也可编辑草稿 JSON 后导入。`);
+}
+
 export class ChxMindMapView extends FileView {
   editor?: MapEditor;
+  private readonly mount = new VisibleMount();
   private queue?: SaveQueue;
   private timer?: ReturnType<typeof setTimeout>;
-  private pendingText?: string;
+  private pending?: PendingDocument;
+  private recovery?: DraftRecovery;
+  private closing?: Promise<void>;
+  private sourceFile?: TFile;
   private loadedText = '';
   private writing = 0;
   private saving = 0;
@@ -285,12 +320,16 @@ export class ChxMindMapView extends FileView {
 
   private async renderFile(file: TFile): Promise<void> {
     const generation = ++this.generation;
+    this.mount.cancel();
     this.suppressChanges = true;
     clearTimeout(this.timer);
     this.editor?.destroy();
     this.editor = undefined;
     this.queue = undefined;
-    this.pendingText = undefined;
+    this.pending = undefined;
+    this.closing = undefined;
+    this.sourceFile = file;
+    this.recovery = this.plugin.createDraftRecovery(file);
     this.contentEl.empty();
     this.contentEl.addClass('mw-view');
     try {
@@ -321,31 +360,39 @@ export class ChxMindMapView extends FileView {
           const copy = await preserveLatestConflict({
             fallback: local,
             flush: () => this.editor?.flush(),
-            getText: () => this.pendingText,
+            getText: () => this.pending?.text,
             setReadonly: readonly => {
               this.editor?.setReadonly(readonly);
               if (readonly) clearTimeout(this.timer);
             },
-            backup: text => this.plugin.conflictCopy(file, text),
+            backup: text => this.pending?.problem ? this.recovery!.save(text) : this.plugin.conflictCopy(file, text),
           });
           this.conflicted = true;
           this.editor?.setStatus('检测到外部修改；本地修改已保存为冲突副本，请重新载入');
           new Notice(`原文件存在外部修改，已保留本地副本：${copy}。使用“重新载入当前思维导图”继续。`, 12000);
         },
       });
-      this.editor = new MapEditor(this.contentEl, doc, this.plugin.editorOptions({
-        onChange: changed => this.changed(changed), onSave: () => this.saveNow(),
-        onHistory: () => this.plugin.run(async () => new HistoryModal(this.plugin, file, await this.plugin.readHistory(file.path), text => this.restore(text)).open()),
-      }));
+      this.mount.run(this.contentEl, () => {
+        this.editor = new MapEditor(this.contentEl, doc, this.plugin.editorOptions({
+          onChange: changed => this.changed(changed), onSave: () => this.saveNow(),
+          onHistory: () => this.plugin.run(async () => new HistoryModal(this.plugin, file, await this.plugin.readHistory(file.path), text => this.restore(text)).open()),
+        }));
+        this.suppressChanges = false;
+      }, error => this.showOpenError(error));
     } catch (error) {
-      if (generation === this.generation) el('p', this.contentEl, 'mw-error', `无法打开导图：${errorText(error)}。原文件未修改。`);
-    } finally { if (generation === this.generation) this.suppressChanges = false; }
+      if (generation === this.generation) this.showOpenError(error);
+    }
+  }
+
+  private showOpenError(error: unknown): void {
+    this.contentEl.empty();
+    el('p', this.contentEl, 'mw-error', `无法打开导图：${errorText(error)}。原文件未修改。`);
   }
 
   private changed(doc: MindMapDocument): void {
     if (this.suppressChanges || this.conflicted) return;
     try {
-      this.pendingText = serializeDocument(doc);
+      this.pending = captureDocument(doc);
       clearTimeout(this.timer);
       this.timer = setTimeout(() => this.plugin.run(() => this.saveNow(true)), this.plugin.settings.autosaveMs);
     } catch (error) { this.plugin.report(error); }
@@ -359,17 +406,19 @@ export class ChxMindMapView extends FileView {
       return;
     }
     clearTimeout(this.timer);
-    const text = this.pendingText;
+    const draft = this.pending;
     const queue = this.queue;
-    if (!queue || text === undefined) return;
+    if (!queue || !draft) return;
+    const { text } = draft;
     this.editor?.setStatus('保存中…');
     this.saving += 1;
     try {
+      if (draft.problem) await preserveRejectedDraft(draft, this.recovery!);
       const result = await queue.save(text);
       if (result !== 'conflict') {
         this.loadedText = text;
-        if (this.pendingText === text) this.pendingText = undefined;
-        this.editor?.setStatus(this.editor.isEditingText() ? '文字编辑中 · 完成编辑后自动保存' : this.pendingText ? '有修改，等待保存…' : '已保存');
+        if (this.pending?.text === text && !this.pending.problem) this.pending = undefined;
+        this.editor?.setStatus(this.editor.isEditingText() ? '文字编辑中 · 完成编辑后自动保存' : this.pending ? '有修改，等待保存…' : '已保存');
       }
     } catch (error) {
       this.editor?.setStatus(`保存失败：${errorText(error)}；请重试保存`);
@@ -384,7 +433,7 @@ export class ChxMindMapView extends FileView {
     const text = await this.app.vault.read(file);
     if (file !== this.file || generation !== this.generation || text === this.loadedText || this.writing || this.saving) return;
     this.editor?.flush();
-    if (this.pendingText !== undefined) { await this.saveNow(); return; }
+    if (this.pending !== undefined) { await this.saveNow(); return; }
     await this.renderFile(file);
   }
 
@@ -408,31 +457,44 @@ export class ChxMindMapView extends FileView {
       const result = await this.queue.save(text);
       if (result !== 'conflict') {
         this.loadedText = text;
-        this.pendingText = undefined;
+        this.pending = undefined;
         await this.renderFile(this.file);
       }
     } finally { this.saving -= 1; if (!this.conflicted) this.editor?.setReadonly(false); }
   }
 
-  async shutdown(): Promise<void> {
+  shutdown(): Promise<void> {
+    if (!this.closing) this.closing = this.finishClose().catch(error => { this.closing = undefined; throw error; });
+    return this.closing;
+  }
+
+  private async finishClose(): Promise<void> {
+    this.mount.cancel();
+    const editor = this.editor;
+    if (!editor) { this.generation++; this.suppressChanges = true; return; }
+    editor.flush();
+    editor.setReadonly(true);
+    clearTimeout(this.timer);
     try {
       await this.saveNow();
       await this.queue?.flush();
     } catch (error) {
-      if (this.file && this.pendingText) {
-        try {
-          const copy = await this.plugin.conflictCopy(this.file, this.pendingText);
-          new Notice(`保存失败，已将未保存修改保留到：${copy}`, 10000);
-        } catch (backupError) { this.plugin.report(new Error(`保存和备份均失败：${errorText(backupError)}`)); }
+      const draft = this.pending;
+      if (!this.sourceFile || !draft) { editor.setReadonly(false); throw error; }
+      try {
+        const path = draft.problem ? await this.recovery!.save(draft.text) : await this.plugin.conflictCopy(this.sourceFile, draft.text);
+        new Notice(`已将未保存修改保留到：${path}`, 12000);
+      } catch (backupError) {
+        editor.setReadonly(false);
+        throw new Error(`保存和恢复副本均失败，请保留当前导图并重试：${errorText(backupError)}`);
       }
-      throw error;
-    } finally {
-      this.suppressChanges = true;
-      clearTimeout(this.timer);
-      this.editor?.destroy();
-      this.editor = undefined;
-      this.generation += 1;
     }
+    this.suppressChanges = true;
+    editor.destroy();
+    this.editor = undefined;
+    this.pending = undefined;
+    this.recovery = undefined;
+    this.generation += 1;
   }
 
   async onUnloadFile(): Promise<void> { await this.shutdown(); }
@@ -442,6 +504,7 @@ export class ChxMindMapView extends FileView {
 class MarkdownMapView extends ItemView {
   private source?: TFile;
   private editor?: MapEditor;
+  private readonly mount = new VisibleMount();
   private generation = 0;
   constructor(leaf: WorkspaceLeaf, private plugin: ChxMindMapPlugin) {
     super(leaf);
@@ -453,37 +516,47 @@ class MarkdownMapView extends ItemView {
   getState(): Record<string, unknown> { return { path: this.source?.path }; }
   async setState(state: { path?: string }, result: ViewStateResult): Promise<void> {
     const file = state.path ? this.app.vault.getAbstractFileByPath(state.path) : null;
-    if (file instanceof TFile && file.extension === 'md') { this.source = file; await this.render(); }
+    this.source = file instanceof TFile && file.extension === 'md' ? file : undefined;
+    await this.render();
     await super.setState(state, result);
   }
   private async render(): Promise<void> {
-    if (!this.source) return;
     const generation = ++this.generation;
+    this.mount.cancel();
+    this.editor?.destroy();
+    this.editor = undefined;
+    this.contentEl.empty();
+    if (!this.source) return;
     try {
       const text = await this.app.vault.read(this.source);
       const doc = await importFile(this.source.name, new TextEncoder().encode(text));
       if (generation !== this.generation) return;
-      this.editor?.destroy();
-      this.contentEl.empty();
       this.contentEl.addClass('mw-view');
-      this.editor = new MapEditor(this.contentEl, doc, this.plugin.editorOptions({ readonly: true, onChange: () => undefined, onSave: async () => { new Notice('这是 Markdown 只读预览；请编辑原笔记'); }, onAI: undefined }));
-      this.editor.setStatus('Markdown 只读预览 · 原笔记修改后自动刷新');
+      this.mount.run(this.contentEl, () => {
+        this.editor = new MapEditor(this.contentEl, doc, this.plugin.editorOptions({
+          readonly: true, onChange: () => undefined,
+          onSave: async () => { new Notice('这是 Markdown 只读预览；请编辑原笔记'); }, onAI: undefined,
+        }));
+        this.editor.setStatus('Markdown 只读预览 · 原笔记修改后自动刷新');
+      }, error => this.showPreviewError(error));
     } catch (error) {
-      if (generation !== this.generation) return;
-      this.editor?.destroy();
-      this.editor = undefined;
-      this.contentEl.empty();
-      el('p', this.contentEl, 'mw-error', `无法预览：${errorText(error)}`);
+      if (generation === this.generation) this.showPreviewError(error);
     }
   }
-  async onClose(): Promise<void> { this.generation += 1; this.editor?.destroy(); }
+  private showPreviewError(error: unknown): void {
+    this.contentEl.empty();
+    el('p', this.contentEl, 'mw-error', `无法预览：${errorText(error)}`);
+  }
+  async onClose(): Promise<void> { this.generation += 1; this.mount.cancel(); this.editor?.destroy(); }
 }
 
 class EmbeddedMap extends MarkdownRenderChild {
   private editor?: MapEditor;
+  private readonly visibleMount = new VisibleMount();
   private queue?: SaveQueue;
   private timer?: ReturnType<typeof setTimeout>;
-  private pending?: string;
+  private pending?: PendingDocument;
+  private recovery?: DraftRecovery;
   private baseline: string;
   private file?: TFile;
   private historyIdentity = '';
@@ -508,6 +581,7 @@ class EmbeddedMap extends MarkdownRenderChild {
     this.containerEl.addClass('mw-embed');
     if (this.file && editable) {
       const sourceFile = this.file;
+      this.recovery = this.plugin.createDraftRecovery(sourceFile);
       this.queue = new SaveQueue({
         initial: this.baseline,
         read: async () => readChxMapFence(await this.plugin.app.vault.read(sourceFile), this.baseline) ?? '\u0000chxmap-fence-changed',
@@ -529,12 +603,12 @@ class EmbeddedMap extends MarkdownRenderChild {
           const path = await preserveLatestConflict({
             fallback: local,
             flush: () => this.editor?.flush(),
-            getText: () => this.pending,
+            getText: () => this.pending?.text,
             setReadonly: readonly => {
               this.editor?.setReadonly(readonly);
               if (readonly) clearTimeout(this.timer);
             },
-            backup: text => this.plugin.conflictCopy(sourceFile, text),
+            backup: text => this.pending?.problem ? this.recovery!.save(text) : this.plugin.conflictCopy(sourceFile, text),
           });
           this.conflicted = true;
           this.editor?.setStatus('代码块已在外部变化；本地修改已保留，请重新打开笔记');
@@ -542,19 +616,46 @@ class EmbeddedMap extends MarkdownRenderChild {
         },
       });
     }
-    this.editor = new MapEditor(this.containerEl, this.doc, this.plugin.editorOptions({
-      readonly: !editable,
-      onChange: doc => {
-        if (this.closed || this.conflicted || !editable) return;
-        try { this.pending = normalizeFenceBody(serializeDocument(doc)); }
-        catch (error) { this.plugin.report(error); return; }
-        clearTimeout(this.timer);
-        this.timer = setTimeout(() => this.plugin.run(() => this.saveNow(true)), this.plugin.settings.autosaveMs);
-      },
-      onSave: () => this.saveNow(),
-      onAI: editable ? topic => this.plugin.generate(topic) : undefined,
-    }));
-    this.editor.setStatus(editable ? '可编辑代码块 · 自动保存到当前笔记' : '只读预览 · 未找到唯一可安全更新的源代码块');
+    // Obsidian remounts Markdown processors after a fence write. An untouched
+    // replacement renderer must not save its initialization/fit over the editor
+    // which performed the write and may still be finishing an active edit.
+    let interacted = false;
+    let initialRendering: string | undefined;
+    const recordInteraction = () => {
+      if (interacted || !this.editor || !editable) return;
+      // Merely opening a picker can outlive the engine's initial change timer.
+      // Compare with the displayed map before the first user event so that a
+      // no-op cannot rewrite Markdown and remount a still-active editor.
+      initialRendering = captureDocument(this.editor.getDocument()).text;
+      interacted = true;
+    };
+    this.registerDomEvent(this.containerEl, 'pointerdown', recordInteraction, true);
+    this.registerDomEvent(this.containerEl, 'keydown', recordInteraction, true);
+    this.registerDomEvent(this.containerEl, 'input', recordInteraction, true);
+    this.registerDomEvent(this.containerEl, 'click', recordInteraction, true);
+    this.registerDomEvent(this.containerEl, 'wheel', recordInteraction, {capture:true, passive:true});
+    this.visibleMount.run(this.containerEl, () => {
+      this.editor = new MapEditor(this.containerEl, this.doc, this.plugin.editorOptions({
+        readonly: !editable,
+        onChange: doc => {
+          if (this.closed || this.conflicted || !editable || !interacted) return;
+          try {
+            const draft = captureDocument(doc);
+            if (initialRendering === draft.text) return;
+            initialRendering = undefined;
+            this.pending = draft;
+          } catch (error) { this.plugin.report(error); return; }
+          clearTimeout(this.timer);
+          this.timer = setTimeout(() => this.plugin.run(() => this.saveNow(true)), this.plugin.settings.autosaveMs);
+        },
+        onSave: () => this.saveNow(),
+        onAI: editable ? topic => this.plugin.generate(topic) : undefined,
+      }));
+      this.editor.setStatus(editable ? '可编辑代码块 · 自动保存到当前笔记' : '只读预览 · 未找到唯一可安全更新的源代码块');
+    }, error => {
+      this.containerEl.empty();
+      el('p', this.containerEl, 'mw-error', `无法载入导图：${errorText(error)}`);
+    });
     this.registerDomEvent(this.containerEl, 'focusout', event => {
       // Quill's edit box is attached to document.body, outside this container.
       // Entering it is not a request to finish editing and save the old model.
@@ -569,35 +670,43 @@ class EmbeddedMap extends MarkdownRenderChild {
       return;
     }
     clearTimeout(this.timer);
-    const text = this.pending;
-    if (!this.queue || text === undefined) return;
+    const draft = this.pending;
+    if (!this.queue || !draft) return;
+    const text = normalizeFenceBody(draft.text);
     try {
+      if (draft.problem) await preserveRejectedDraft(draft, this.recovery!);
       const result = await this.queue.save(text);
       if (result !== 'conflict') {
         this.baseline = text;
-        if (this.pending === text) this.pending = undefined;
-        this.editor?.setStatus(this.editor.isEditingText() ? '文字编辑中 · 完成编辑后自动保存' : '代码块已保存');
+        if (this.pending?.text === draft.text && !this.pending.problem) this.pending = undefined;
+        this.editor?.setStatus(this.editor.isEditingText() ? '文字编辑中 · 完成编辑后自动保存' : this.pending ? '有修改，等待保存…' : '代码块已保存');
       }
     } catch (error) { this.editor?.setStatus(`保存失败：${errorText(error)}`); throw error; }
   }
   close(): Promise<void> {
     if (this.closing) return this.closing;
+    this.visibleMount.cancel();
     this.closing = (async () => {
+      this.editor?.flush();
+      this.editor?.setReadonly(true);
+      clearTimeout(this.timer);
       try { await this.saveNow(); await this.queue?.flush(); }
       catch (error) {
-        if (this.file && this.pending) {
-          try { const path = await this.plugin.conflictCopy(this.file, this.pending); new Notice(`未保存的代码块已保留到：${path}`, 10000); }
-          catch (backupError) { this.plugin.report(backupError); }
-        }
-        throw error;
-      } finally {
-        this.closed = true;
-        clearTimeout(this.timer);
-        this.editor?.destroy();
-        this.editor = undefined;
-        this.plugin.embedded.delete(this);
+        if (!this.file || !this.pending) throw error;
+        const path = this.pending.problem ? await this.recovery!.save(this.pending.text) : await this.plugin.conflictCopy(this.file, this.pending.text);
+        new Notice(`未保存的代码块已保留到：${path}`, 12000);
       }
-    })();
+      this.closed = true;
+      this.editor?.destroy();
+      this.editor = undefined;
+      this.pending = undefined;
+      this.recovery = undefined;
+      this.plugin.embedded.delete(this);
+    })().catch(error => {
+      this.editor?.setReadonly(false);
+      this.closing = undefined;
+      throw error;
+    });
     return this.closing;
   }
   onunload(): void { void this.close().catch(error => this.plugin.report(error)); }

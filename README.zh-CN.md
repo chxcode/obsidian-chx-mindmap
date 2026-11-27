@@ -6,13 +6,15 @@ Chx MindMap is an independent, MIT-licensed mind map editor for desktop Obsidian
 
 Chx MindMap 是一个独立的 Obsidian 桌面思维导图插件，提供中文编辑界面、本地文件保存、多种布局与导入导出。基于 MIT 开源 `simple-mind-map` 引擎，配合独立实现的 Obsidian 界面、格式转换和保存层。
 
-当前源码版本为 **1.0.3**，修复此前 1.0.2 社区自动审核的阻断项。实际下载以 [GitHub Releases](https://github.com/chxcode/obsidian-chx-mindmap/releases) 为准，应用内安装以社区实时审核结果为准，详见 [审核整改记录](docs/review-remediation.md)。早期私有开发构建 1.0.1 已在原生 Obsidian 1.14.4（安装器 1.8.4）验证基础编辑、保存重开及 PNG 导出；这些历史结果不等于 Chx MindMap 1.0.2 或 1.0.3 已完成原生验证。公开候选的最低应用版本设为 **Obsidian 1.14.4**；移动端暂不支持。完整范围与限制见下文。
+**1.0.4** 包含内容保存、搜索替换、弹窗交互和格式转换修复。桌面版最低要求为 **Obsidian 1.14.4**。已公开的版本可在 [GitHub Releases](https://github.com/chxcode/obsidian-chx-mindmap/releases) 查看。
 
-1.0.3 本轮通过 89 项 Node 测试、26 组真实浏览器检查、类型检查、构建和发布资产检查；本地 ESLint 为 0 errors、766 warnings。历史测试与当前结果分别记录于 [验证记录](docs/validation.md)。
+此前的 1.0.3 通过 89 项 Node 测试、26 组真实浏览器检查、类型检查、构建和发布资产检查；本地 ESLint 为 0 errors、766 warnings。历史测试与当前结果分别记录于 [验证记录](docs/validation.md)。
 
 ## 安装
 
-社区目录提交和审核完成前，使用手动安装：
+在「设置 → 第三方插件」中浏览社区插件，搜索 **Chx MindMap** 即可安装并启用。已安装的用户可在第三方插件设置中检查并安装更新。
+
+如需手动安装已下载的构建，请按以下步骤操作。
 
 1. 从 [GitHub Releases](https://github.com/chxcode/obsidian-chx-mindmap/releases) 下载同一版本的 `main.js`、`manifest.json`、`styles.css`，从 1.0.3 发布工作流起只上传这三个安装附件；请保留 `main.js` 中嵌入的许可证与第三方声明。
 2. 在目标笔记库的配置目录中创建 `plugins/chx-mindmap/`（默认完整位置为 `.obsidian/plugins/chx-mindmap/`），将三个文件直接放入其中。
@@ -45,6 +47,8 @@ Chx MindMap 是一个独立的 Obsidian 桌面思维导图插件，提供中文�
 
 导出：PNG、JPG、SVG、带节点点击链接的 PDF、JSON/SMM、Markdown、TXT、XMind、FreeMind、OPML、XLSX、DOCX、Mermaid、HTML。
 
+Markdown 的待办框会保留勾选状态。导入 XMind 时，浮动主题及其子树显示在所属主题下，导回 XMind 时恢复为浮动主题，并保留可读取的位置。XMind、FreeMind 和 OPML 导出会将库内笔记链接转换为 Obsidian 打开链接，点击链接的设备需要能访问对应的库和笔记。
+
 跨格式导出是结构转换：XMind 等以树、文字、备注、链接、标签为主，不保证图片、特殊样式、概要、关联线在第三方格式中无损还原。XLSX 读取第一张表的大纲/缓存值，不执行公式。DOCX/HTML/Excel 是大纲呈现。图片、SVG、PDF导出当前树；自由树需使用各自工具栏导出，原生文档统一保留全部树。
 
 ## 保存与恢复
@@ -54,6 +58,8 @@ Chx MindMap 是一个独立的 Obsidian 桌面思维导图插件，提供中文�
 正常切换文件/关闭视图时会提交文字编辑框并等待保存，导出也会提交当前输入。强制退出或系统崩溃无法保证最后一次异步写入完成。
 
 保存前原子比较磁盘内容。若遇到外部修改，原文件保持不变，生成 `.conflict-时间戳.chxmap` 副本并锁定视图；使用「重新载入当前思维导图（冲突后使用）」继续。
+
+若导图超过 16 MiB，插件会把完整编辑内容写入源文件同目录的 `<文件名>.recovery-<id>.json`，并在提示中显示路径。在当前导图减少大图片后可再次保存；已关闭导图时，可用文本编辑器减小恢复 JSON 再导入。笔记中的可编辑导图代码块使用相同的恢复方式。
 
 每个文件保留至多 20 份、约 20 MiB 文档文本的本地历史，位于插件目录 `history/`。历史按文件路径索引，重命名前的历史不会自动搬到新路径。卸载前如需保留历史，请备份插件 `history` 目录。
 
@@ -69,11 +75,7 @@ AI 生成是可选功能。默认服务地址为 `https://api.openai.com/v1`，�
 
 ## 已验证与限制
 
-以下是此前 1.0.2 公开试用构建的历史结果，不能直接计入 1.0.3 候选的验证。发布状态以 [GitHub Releases](https://github.com/chxcode/obsidian-chx-mindmap/releases) 为准；准备发布文档不代表已进入 Obsidian 社区目录。1.0.2 当时通过 82 项 Node 测试、类型检查、构建、安装文件许可证检查，以及 23 组真实浏览器编辑器检查。新增检查覆盖公式内容作为纯文本编辑、正常公式回转、无远程字体回退和快速关闭视图。以下原生结果属于早期私有构建 1.0.1，不自动视作更名后 1.0.2 的实机验证。
-
-见 [验证记录](docs/validation.md) 和 [功能实现与边界对照](docs/feature-matrix.md)。早期私有开发构建 1.0.1 已通过类型检查、构建、77 项 Node 自动化测试及 19 组浏览器编辑器交互验证。原生 Obsidian 已验证安装启用、新建导图、中文编辑、手动保存、重新打开后的内容持久化、未选中节点时首次添加子节点、输入框跨越自动保存间隔仍可编辑、撤销/重做，以及实际写出并查看 PNG。保存重开结果也已由用户确认。
-
-真实多窗口与复杂生命周期、AI 网络请求及高级集成尚未全面完成原生验证；不能将基础实机检查等同于全部功能验证。
+1.0.4 在 macOS 的 Obsidian 1.15.1 独立库中通过 50 组原生验收，另通过 99 项 Node 测试和 29 项浏览器检查。重点覆盖保存重开、超限草稿恢复、异步操作的目标节点、弹窗关闭和文件格式往返。AI 使用本地模拟响应。多设备同步、复杂多窗口操作和真实云端 AI 服务仍待验证。历次版本的测试范围见 [验证记录](docs/validation.md)。
 
 当前 `.chxmap` 内部链接可打开笔记，尚不提供完整的 Obsidian 反向链接索引或全库正文搜索。代码块使用独立的 `chxmap` 名称。公式导出、复杂字体、大图性能和跨平台兼容需要更多样本验证。
 

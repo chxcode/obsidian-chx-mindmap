@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import LZString from 'lz-string';
-import { createDocument, parseDocument, serializeDocument } from '../src/model';
+import { createDocument, parseDocument, serializeDocument, type MapNode } from '../src/model';
 import { importFile, exportFile } from '../src/formats';
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -161,4 +161,63 @@ test('Excel exports literal strings for formulas and reads shared strings from e
   zip.file('xl/sharedStrings.xml','<sst><si><t>外部根节点</t></si><si><r><t>中文</t></r><r><t>子节点 🐈</t></r></si></sst>');
   zip.file('xl/worksheets/sheet1.xml','<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="B2" t="s"><v>1</v></c></row></sheetData></worksheet>');
   assert.deepEqual(labels((await importFile('external.xlsx',await zip.generateAsync({type:'uint8array'}))).map.root),['外部根节点',['中文子节点 🐈']]);
+});
+
+test('Markdown preserves checked, unchecked and deleted tasks, including a task root', async () => {
+  const doc = await importFile('tasks.md', bytes('- [X] 已办\n  - [ ] 待办\n  - 普通\n'));
+  assert.equal(doc.map.root.data.mwTask, true);
+  assert.equal(doc.map.root.children[0].data.mwTask, false);
+  assert.equal(doc.map.root.children[1].data.mwTask, undefined);
+  doc.map.root.children.push(
+    {data:{text:'旧版待办',task:{done:true}},children:[]},
+    {data:{text:'已移除',task:{done:true},mwTask:null},children:[]},
+    {data:{text:'覆盖旧值',task:{done:true},mwTask:false},children:[]},
+  );
+  const out = await exportFile('md', doc);
+  assert.equal(out.data, '- [x] 已办\n  - [ ] 待办\n  - 普通\n  - [x] 旧版待办\n  - 已移除\n  - [ ] 覆盖旧值\n');
+  const read = await importFile('again.md', bytes(String(out.data)));
+  assert.deepEqual(labels(read.map.root), labels(doc.map.root));
+  assert.deepEqual(read.map.root.children.map((n: MapNode) => n.data.mwTask), [false, undefined, true, undefined, false]);
+});
+
+test('modern and legacy XMind retain floating topics, descendants, geometry and link through export', async () => {
+  const position = {x:-30,y:64};
+  const topic = {title:'浮动', position, href:'https://example.org', children:{attached:[{title:'行动项'}]}};
+  const modern = new JSZip();
+  modern.file('content.json', JSON.stringify([{rootTopic:{title:'主题',children:{attached:[{title:'常规'}], detached:[topic]}}}]));
+  const old = new JSZip();
+  old.file('content.xml', '<xmap-content xmlns:xlink="http://www.w3.org/1999/xlink"><sheet><topic><title>主题</title><children><topics type="attached"><topic><title>常规</title></topic></topics><topics type="detached"><topic xlink:href="https://example.org"><title>浮动</title><position x="-30" y="64"/><children><topics type="attached"><topic><title>行动项</title></topic></topics></children></topic></topics></children></topic></sheet></xmap-content>');
+  for (const archive of [modern, old]) {
+    const notices:string[] = [];
+    const doc = await importFile('floating.xmind', await archive.generateAsync({type:'uint8array'}), n => notices.push(n));
+    assert.deepEqual(labels(doc.map.root), ['主题',['常规'],['浮动',['行动项']]]);
+    assert.match(notices.join(''), /1 个 XMind 浮动主题/);
+    const output = await exportFile('xmind', doc);
+    const zip = await JSZip.loadAsync(output.data);
+    const root = JSON.parse(await zip.file('content.json')!.async('string'))[0].rootTopic;
+    assert.deepEqual(root.children.attached.map((t:{title:string})=>t.title), ['常规']);
+    const [floating] = root.children.detached;
+    assert.equal(floating.title, '浮动');
+    assert.equal(floating.children.attached[0].title, '行动项');
+    assert.deepEqual(floating.position, position);
+    assert.equal(floating.href, 'https://example.org');
+  }
+});
+
+test('structured exports convert vault links to encoded Obsidian URIs and report invalid links', async () => {
+  const doc = createDocument('导图');
+  const path = '测试/课堂 & 1.md';
+  const uri = 'vault://' + encodeURIComponent(path);
+  doc.map.root.children = [uri,'https://example.org','vault://%ZZ','vault://..%2Foutside.md'].map((hyperlink,i) => ({data:{text:String(i),hyperlink},children:[]}));
+  for (const format of ['xmind','opml','mm']) {
+    for (const useResolver of [false,true]) {
+      const expected = 'obsidian://open?' + (useResolver ? 'vault=Test&' : '') + 'file=' + encodeURIComponent(path);
+      const output = await exportFile(format, doc, useResolver ? url => 'obsidian://open?vault=Test&file='+url.slice(8) : undefined);
+      const converted = await importFile('file.' + format, typeof output.data === 'string' ? bytes(output.data) : output.data);
+      assert.deepEqual(converted.map.root.children.map((n:MapNode)=>n.data.hyperlink), [expected,'https://example.org',undefined,undefined]);
+      assert.match(output.notice ?? '', /1 个库内链接/);
+      assert.match(output.notice ?? '', /2 个无效/);
+    }
+  }
+  assert.equal(doc.map.root.children[0].data.hyperlink, uri);
 });

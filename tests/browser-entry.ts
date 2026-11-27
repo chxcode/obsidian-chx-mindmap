@@ -1,3 +1,5 @@
+import {checkDialogKeyboardAndDrafts} from './browser-dialogs';
+import {literalNodeText} from '../src/node-search';
 import {MapEditor} from '../src/editor';
 import {createDocument} from '../src/model';
 import {exportFile} from '../src/formats';
@@ -46,6 +48,20 @@ document.getElementById('checks')!.onclick=async()=>{
   await child.engine.renderer.textEdit.show({node:child.engine.renderer.root});child.engine.richText.quill.setText('自由树输入同样不中断');
   if(prepareEditorSave(editor,true)||!child.engine.richText.showTextEdit)throw new Error('主树后台保存关闭自由树输入');
   prepareEditorSave(editor,false);if(!JSON.stringify(editor.getDocument().map.mwFreeTrees).includes('自由树输入同样不中断'))throw new Error('手动保存没有提交自由树输入');checks.push('自由树输入延后与提交');
+  for (const mode of ['outline','table']) {
+    const selector = editor.root.querySelectorAll<HTMLSelectElement>(':scope > .mw-toolbar select')[2];
+    selector.value = mode;
+    selector.dispatchEvent(new Event('change'));
+    const title = editor.outline.querySelector<HTMLInputElement>('input:not([type=checkbox])')!;
+    title.focus();
+    title.value = '未失焦的中文标题 ' + mode;
+    title.dispatchEvent(new Event('input', {bubbles:true}));
+    prepareEditorSave(editor, false);
+    if (document.activeElement !== title || !saved?.map.root.data.text.includes(title.value)) {
+      throw new Error(mode + ' 手动保存没有提交当前输入或焦点被移走');
+    }
+  }
+  checks.push('大纲与表格未失焦保存');
   result.textContent='PASS: '+checks.join(' / ');
  }catch(error){result.textContent='FAIL: '+checks.join(' / ')+' — '+String(error);throw error;}
 };
@@ -165,6 +181,8 @@ domChecks.onclick = async () => {
  document.body.append(fixtureHost);
  let fixture: MapEditor | undefined;
  try {
+  checkDialogKeyboardAndDrafts();
+  checks.push('弹窗焦点循环、关闭和草稿保护');
   const fixtureDoc = createDocument('DOM 安全验证');
   // The engine migrates older rich-text documents by removing inline styles.
   // Use its current export version to exercise supported rich-text formatting.
@@ -180,6 +198,14 @@ domChecks.onclick = async () => {
   if (text.style.position || text.style.backgroundImage || fixture.canvas.querySelector('.smm-richtext-node-wrap img,.smm-richtext-node-wrap svg')) throw new Error('禁止的富文本样式或标签进入画布');
   if (fixture.getDocument().map.root.data.text !== original) throw new Error('安全渲染改写了原始导图内容');
   checks.push('富文本安全样式与原文保留');
+  const searchSource = {text:'<p><strong>A.</strong><em>B</em> A.B</p><p class="ql-formula">A.B</p>', richText:true};
+  const replaced = literalNodeText(searchSource, 'A.B', '$&');
+  const resultDom = new DOMParser().parseFromString(replaced.text,'text/html');
+  if (replaced.count !== 2 || resultDom.querySelector('strong')?.textContent !== '$&'
+    || resultDom.querySelector('p')?.textContent !== '$& $&' || resultDom.querySelector('.ql-formula')?.textContent !== 'A.B'
+    || literalNodeText(searchSource, 'BA').count !== 0) throw new Error('富文本字面替换破坏样式、段落或公式');
+  checks.push('富文本跨样式字面替换');
+
 
   const mini = fixture.mini.querySelector('svg');
   if (!mini?.querySelector('rect,path') || !mini.getAttribute('viewBox') || mini.getAttribute('width') !== '150' || mini.getAttribute('height') !== '90') throw new Error('真实小地图未生成有效缩放图形');

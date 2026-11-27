@@ -20,3 +20,10 @@
 
 .mw-header{flex-wrap:wrap}.mw-header>.mw-brand,.mw-header>.mw-muted{white-space:nowrap;flex-shrink:0}.mw-header>.mw-status{min-width:0}
 .mw-editor .mw-task{cursor:pointer}.mw-editor .mw-callout{cursor:move}.mw-copy-text{width:100%}
+.mw-editor button:disabled,.mw-editor select:disabled{opacity:.55;cursor:default}
+.mw-editor .mw-callout{touch-action:none}
+/* Keep a usable canvas when an Obsidian split makes the controls wrap. */
+.mw-inspector{max-width:44%}
+.mw-toolbar{max-height:100px;overflow-y:auto}
+.mw-header{max-height:85px;overflow-y:auto}
+.mw-body{min-height:100px}

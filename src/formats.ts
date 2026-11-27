@@ -1,18 +1,29 @@
 import JSZip from 'jszip';
+import manifest from '../manifest.json';
 import LZString from 'lz-string';
 import { xml2js, type Element } from 'xml-js';
 import { Document, Packer, Paragraph, TextRun } from 'docx';
 import { createDocument, parseDocument, serializeDocument, validateDocument, MAX_INPUT_BYTES, MAX_DEPTH, MAX_NODES, type MindMapDocument, type MapNode, type NodeData } from './model';
+import { safeUrl } from './editor-utils';
 import { openBoundedZip, decompressSmm } from './formats/compression';
 
-export interface ExportedFile { data: Uint8Array | string; mime: string; extension: string }
+export interface ExportedFile { data: Uint8Array | string; mime: string; extension: string; notice?: string }
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const isRecord = (value: unknown): value is Record<string, any> => !!value && typeof value === 'object' && !Array.isArray(value);
 const node = (text: string, data: Partial<NodeData> = {}): MapNode => ({ data: { ...data, text }, children: [] });
 const plain = (item: MapNode): string => item.data.richText ? decodeEntities(item.data.text.replace(/<br\s*\/?\s*>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<[^>]*>/g, '')).trim() : item.data.text;
 const xmlEscape = (value: string): string => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;').replace(/\r/g, '&#13;').replace(/\n/g, '&#10;');
 const markdownEscape = (value: string): string => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '&#10;').replace(/([\\`*_{}\[\]()#+.!|~-])/g, '\\$1');
-const safeLink = (value: unknown): string | undefined => typeof value === 'string' && /^(?:https?:|mailto:|obsidian:)/i.test(value) && !/[\u0000-\u0020]/.test(value) ? value : undefined;
+const safeLink = (value: unknown): string | undefined =>
+  typeof value === 'string' && /^(?:https?:|mailto:|obsidian:)/i.test(value) && !/[\u0000-\u0020]/.test(value) && safeUrl(value) ? value : undefined;
+
+export function taskState(data: NodeData): boolean | undefined {
+  if ('mwTask' in data) return typeof data.mwTask === 'boolean' ? data.mwTask : undefined;
+  return typeof data.task?.done === 'boolean' ? data.task.done : undefined;
+}
+
+type ExportLink = (value: unknown) => string | undefined;
+
 function decodeEntities(text: string): string {
   return text.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (all, name: string) => {
     if (name[0] === '#') {
@@ -79,7 +90,7 @@ function importOutline(text: string, title: string, markdown: boolean): MindMapD
     let label = list ? list[1] : content;
     const task = /^\[([ xX])\]\s+(.*)$/.exec(label);
     if (task) label = task[2];
-    entries.push({ depth: Math.floor(indent / 2) + (currentHeading < 0 ? 0 : currentHeading + 1), text: markdown ? decodeEntities(label.replace(/\\([\\`*_{}\[\]()#+.!|~-])/g, '$1')) : label, data: task ? { task: { done: task[1].toLowerCase() === 'x' } } : undefined });
+    entries.push({ depth: Math.floor(indent / 2) + (currentHeading < 0 ? 0 : currentHeading + 1), text: markdown ? decodeEntities(label.replace(/\\([\\`*_{}\[\]()#+.!|~-])/g, '$1')) : label, data: task ? { mwTask: task[1].toLowerCase() === 'x' } : undefined });
   }
   return fromOutline(entries, title);
 }
@@ -129,9 +140,9 @@ function importXml(text: string, format: 'mm' | 'opml', title: string): MindMapD
   return fromRoot(root);
 }
 
-function exportXml(doc: MindMapDocument, format: 'mm' | 'opml'): string {
+function exportXml(doc: MindMapDocument, format: 'mm' | 'opml', linkForExport: ExportLink): string {
   const visit = (item: MapNode): string => {
-    const label = xmlEscape(plain(item)), link = safeLink(item.data.hyperlink);
+    const label = xmlEscape(plain(item)), link = linkForExport(item.data.hyperlink);
     if (format === 'mm') return `<node TEXT="${label}"${link ? ` LINK="${xmlEscape(link)}"` : ''}>${item.data.note ? `<richcontent TYPE="NOTE"><html><body><p>${xmlEscape(String(item.data.note))}</p></body></html></richcontent>` : ''}${(item.children ?? []).map(visit).join('')}</node>`;
     return `<outline text="${label}"${link ? ` type="link" url="${xmlEscape(link)}"` : ''}${item.data.note ? ` _note="${xmlEscape(String(item.data.note))}"` : ''}>${(item.children ?? []).map(visit).join('')}</outline>`;
   };
@@ -139,10 +150,27 @@ function exportXml(doc: MindMapDocument, format: 'mm' | 'opml'): string {
   return `<?xml version="1.0" encoding="UTF-8"?>\n` + (format === 'mm' ? `<map version="1.0.1">${content}</map>` : `<opml version="2.0"><head><title>${xmlEscape(plain(doc.map.root))}</title></head><body>${content}</body></opml>`);
 }
 
-async function importXmind(bytes: Uint8Array): Promise<MindMapDocument> {
+async function importXmind(bytes: Uint8Array, onNotice?: (text: string) => void): Promise<MindMapDocument> {
   const zip = await openBoundedZip(bytes);
   const modern = zip.file('content.json');
-  let count = 0;
+  let count = 0, floating = 0;
+  const markFloating = (item: MapNode, position?: { x?: unknown; y?: unknown }): MapNode => {
+    floating++;
+    item.data.mwXmindFloating = true;
+    if (position && typeof position.x === 'number' && Number.isFinite(position.x) &&
+        typeof position.y === 'number' && Number.isFinite(position.y)) {
+      item.data.mwXmindPosition = { x: position.x, y: position.y };
+    }
+    return item;
+  };
+  const makeDocument = (roots: MapNode[]) => {
+    if (!roots.length) throw new Error('XMind 文件中没有节点');
+    const root = roots.length === 1 ? roots[0] : node('XMind 工作表');
+    if (roots.length > 1) root.children = roots;
+    const doc = fromRoot(root);
+    if (floating) onNotice?.(`已将 ${floating} 个 XMind 浮动主题作为分支显示，导回 XMind 时恢复浮动主题。`);
+    return doc;
+  };
   if (modern) {
     const sheets: unknown = JSON.parse(await modern.async('string'));
     if (!Array.isArray(sheets) || !sheets.length) throw new Error('XMind 缺少工作表');
@@ -155,16 +183,19 @@ async function importXmind(bytes: Uint8Array): Promise<MindMapDocument> {
       if (typeof topic.notes?.plain?.content === 'string') item.data.note = topic.notes.plain.content;
       if (Array.isArray(topic.labels)) item.data.tag = topic.labels.filter((label: unknown) => typeof label === 'string');
       const attached = topic.children?.attached ?? [];
-      if (!Array.isArray(attached)) throw new Error('XMind 子节点格式无效');
-      item.children = attached.map(child => convert(child, depth + 1));
+      const detached = topic.children?.detached ?? [];
+      if (!Array.isArray(attached) || !Array.isArray(detached)) throw new Error('XMind 子节点格式无效');
+      item.children = [
+        ...attached.map(child => convert(child, depth + 1)),
+        ...detached.map(child => markFloating(convert(child, depth + 1), child.position)),
+      ];
       return item;
     };
     const roots = sheets.map(sheet => {
       if (!isRecord(sheet)) throw new Error('XMind 工作表无效');
       return convert(sheet.rootTopic, sheets.length > 1 ? 1 : 0);
     });
-    if (roots.length === 1) return fromRoot(roots[0]);
-    const root = node('XMind 工作表'); root.children = roots; return fromRoot(root);
+    return makeDocument(roots);
   }
   const legacy = zip.file('content.xml') ?? zip.file('/content.xml');
   if (!legacy) throw new Error('XMind 压缩包缺少 content.json / content.xml');
@@ -180,23 +211,39 @@ async function importXmind(bytes: Uint8Array): Promise<MindMapDocument> {
     const notes = first(topic, 'notes'); if (notes) item.data.note = textOf(first(notes, 'plain') ?? notes);
     const labels = first(topic, 'labels'); if (labels) item.data.tag = elements(labels, 'label').map(textOf);
     const children = first(topic, 'children');
-    const groups = children ? elements(children, 'topics').filter(group => !group.attributes?.type || group.attributes.type === 'attached') : [];
-    item.children = groups.flatMap(group => elements(group, 'topic')).map(child => convert(child, depth + 1));
+    for (const group of children ? elements(children, 'topics') : []) {
+      const type = group.attributes?.type;
+      if (type && type !== 'attached' && type !== 'detached') continue;
+      for (const child of elements(group, 'topic')) {
+        const branch = convert(child, depth + 1);
+        if (type === 'detached') {
+          const position = first(child, 'position')?.attributes;
+          markFloating(branch, position && { x: Number(position.x), y: Number(position.y) });
+        }
+        item.children!.push(branch);
+      }
+    }
     return item;
   };
   const roots = elements(content, 'sheet').map(sheet => {
     const topic = first(sheet, 'topic'); if (!topic) throw new Error('XMind 工作表缺少根节点'); return convert(topic, 0);
   });
-  if (!roots.length) throw new Error('XMind 文件中没有节点');
-  if (roots.length === 1) return fromRoot(roots[0]);
-  const root = node('XMind 工作表'); root.children = roots; return fromRoot(root);
+  return makeDocument(roots);
 }
 
-async function exportXmind(doc: MindMapDocument): Promise<Uint8Array> {
+async function exportXmind(doc: MindMapDocument, linkForExport: ExportLink): Promise<Uint8Array> {
   let index = 0;
   const convert = (item: MapNode): Record<string, any> => {
-    const topic: Record<string, any> = { id: `chx-mindmap-topic-${index++}`, class: 'topic', title: plain(item), structureClass: 'org.xmind.ui.logic.right', children: { attached: (item.children ?? []).map(convert) } };
-    const link = safeLink(item.data.hyperlink); if (link) topic.href = link;
+    const topic: Record<string, any> = { id: `chx-mindmap-topic-${index++}`, class: 'topic', title: plain(item), structureClass: 'org.xmind.ui.logic.right', children: { attached: [] } };
+    for (const child of item.children ?? []) {
+      const branch = convert(child);
+      if (child.data.mwXmindFloating === true) {
+        const pos = child.data.mwXmindPosition;
+        if (Number.isFinite(pos?.x) && Number.isFinite(pos?.y)) branch.position = { x: pos.x, y: pos.y };
+        (topic.children.detached ??= []).push(branch);
+      } else topic.children.attached.push(branch);
+    }
+    const link = linkForExport(item.data.hyperlink); if (link) topic.href = link;
     if (item.data.note) topic.notes = { plain: { content: String(item.data.note) } };
     if (Array.isArray(item.data.tag)) topic.labels = item.data.tag.map((tag: any) => typeof tag === 'string' ? tag : String(tag.text ?? '')).filter(Boolean);
     return topic;
@@ -204,7 +251,7 @@ async function exportXmind(doc: MindMapDocument): Promise<Uint8Array> {
   const sheetId = 'chx-mindmap-sheet-1';
   const zip = new JSZip();
   zip.file('content.json', JSON.stringify([{ id: sheetId, class: 'sheet', title: plain(doc.map.root), rootTopic: convert(doc.map.root), extensions: [], topicPositioning: 'fixed', topicOverlapping: 'overlap', coreVersion: '2.100.0' }]));
-  zip.file('metadata.json', JSON.stringify({ creator: { name: 'Chx MindMap', version: '1.0.3' }, dataStructureVersion: '2', activeSheetId: sheetId }));
+  zip.file('metadata.json', JSON.stringify({ creator: { name: manifest.name, version: manifest.version }, dataStructureVersion: '2', activeSheetId: sheetId }));
   zip.file('manifest.json', JSON.stringify({ 'file-entries': { 'content.json': {}, 'metadata.json': {} } }));
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
@@ -316,11 +363,11 @@ function importSmmMarkdown(text: string): MindMapDocument {
   throw new Error(`无法读取 SMM Markdown 数据：${last instanceof Error ? last.message : '格式不受支持'}`);
 }
 
-export async function importFile(name: string, bytes: Uint8Array): Promise<MindMapDocument> {
+export async function importFile(name: string, bytes: Uint8Array, onNotice?: (text: string) => void): Promise<MindMapDocument> {
   if (bytes.length > MAX_INPUT_BYTES) throw new Error('导入文件大小超限（16 MiB）');
   const lower = name.toLowerCase(), extension = lower.split('.').pop();
   const title = name.replace(/\.[^.]+$/, '');
-  if (extension === 'xmind') return importXmind(bytes);
+  if (extension === 'xmind') return importXmind(bytes, onNotice);
   if (extension === 'xlsx') return importSpreadsheet(bytes, title);
   if (!['chxmap', 'mindweave', 'json', 'smm', 'md', 'markdown', 'txt', 'mm', 'opml'].includes(extension ?? '')) throw new Error(`不支持的导入格式：${extension ?? name}`);
   const text = decoder.decode(bytes);
@@ -330,7 +377,7 @@ export async function importFile(name: string, bytes: Uint8Array): Promise<MindM
   return importOutline(text, title, extension !== 'txt');
 }
 
-export async function exportFile(format: string, doc: MindMapDocument): Promise<ExportedFile> {
+export async function exportFile(format: string, doc: MindMapDocument, resolveLink?: (url: string) => string): Promise<ExportedFile> {
   validateDocument(doc);
   const requested = format.toLowerCase().replace(/^\./, '');
   const kind = ({ markdown: 'md', freemind: 'mm', mmd: 'mermaid', text: 'txt' } as Record<string, string>)[requested] ?? requested;
@@ -340,11 +387,49 @@ export async function exportFile(format: string, doc: MindMapDocument): Promise<
   if (kind === 'smm.md') return result('---\ntags:\n  - simplemindmap\n---\n\n# metadata\n```metadata\n' + LZString.compressToBase64(JSON.stringify(doc.map)) + '\n```\n', 'text/markdown');
   if (kind === 'md' || kind === 'txt') {
     const lines: string[] = [];
-    walk(doc.map.root, (item, depth) => lines.push(kind === 'txt' ? '  '.repeat(depth) + plain(item).replace(/\n/g, ' ') : (depth === 0 ? '# ' : '  '.repeat(depth - 1) + '- ') + markdownEscape(plain(item))));
+    const taskRoot = taskState(doc.map.root.data) !== undefined;
+    walk(doc.map.root, (item, depth) => {
+      const label = plain(item);
+      if (kind === 'txt') {
+        lines.push('  '.repeat(depth) + label.replace(/\n/g, ' '));
+        return;
+      }
+      const prefix = depth === 0 && !taskRoot ? '# ' : '  '.repeat(taskRoot ? depth : depth - 1) + '- ';
+      const task = taskState(item.data);
+      const checkbox = task === undefined ? '' : task ? '[x] ' : '[ ] ';
+      lines.push(prefix + checkbox + markdownEscape(label));
+    });
     return result(lines.join('\n') + '\n', kind === 'md' ? 'text/markdown' : 'text/plain');
   }
-  if (kind === 'mm' || kind === 'opml') return result(exportXml(doc, kind), 'application/xml');
-  if (kind === 'xmind') return result(await exportXmind(doc), 'application/vnd.xmind.workbook');
+  if (kind === 'mm' || kind === 'opml' || kind === 'xmind') {
+    let localLinks = 0, invalidLinks = 0;
+    const linkForExport: ExportLink = value => {
+      if (typeof value !== 'string' || !value) return undefined;
+      if (value.startsWith('vault://')) {
+        try {
+          const path = decodeURIComponent(value.slice(8));
+          if (path && !/^[\/]|[\\\u0000-\u001f\u007f]/.test(path) && !path.split('/').includes('..')) {
+            const encoded = encodeURIComponent(path);
+            const resolved = resolveLink ? resolveLink('vault://' + encoded) : 'obsidian://open?file=' + encoded;
+            if (/^obsidian:\/\/open\?/i.test(resolved) && safeLink(resolved)) {
+              localLinks++;
+              return resolved;
+            }
+          }
+        } catch { /* Malformed percent encoding is reported with unsupported links. */ }
+      } else if (safeLink(value)) return value;
+      invalidLinks++;
+      return undefined;
+    };
+    const file = kind === 'xmind'
+      ? result(await exportXmind(doc, linkForExport), 'application/vnd.xmind.workbook')
+      : result(exportXml(doc, kind, linkForExport), 'application/xml');
+    const notices: string[] = [];
+    if (localLinks) notices.push(`${localLinks} 个库内链接已转为 Obsidian 打开链接`);
+    if (invalidLinks) notices.push(`${invalidLinks} 个无效或不支持的链接已略过`);
+    if (notices.length) file.notice = notices.join('；');
+    return file;
+  }
   if (kind === 'xlsx') return result(await exportSpreadsheet(doc), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   if (kind === 'html') {
     const render = (item: MapNode): string => `<li><span>${xmlEscape(plain(item))}</span>${item.data.note ? `<p>${xmlEscape(String(item.data.note))}</p>` : ''}${item.children?.length ? `<ul>${item.children.map(render).join('')}</ul>` : ''}</li>`;

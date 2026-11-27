@@ -6,11 +6,13 @@ Chx MindMap is an independent, MIT-licensed mind map editor for **desktop Obsidi
 
 Core features are free and require no Chx MindMap account or subscription. Optional AI generation connects to a service you choose, which may require a separate account and payment.
 
-**Version:** this source revision is **1.0.3**, addressing the blocking review findings in 1.0.2. Available downloads are listed on [GitHub Releases](https://github.com/chxcode/obsidian-chx-mindmap/releases); application-store installation depends on the current [community review](https://community.obsidian.md/plugins/chx-mindmap). See the [remediation record](docs/review-remediation.md). Mobile is not supported.
+Version **1.0.4** ships with fixes for saving, search and replace, dialogs, and file conversion. Published versions are listed on [GitHub Releases](https://github.com/chxcode/obsidian-chx-mindmap/releases).
 
 ## Installation
 
-Until community review is complete, install manually:
+In **Settings → Community plugins**, browse for **Chx MindMap** to install and enable it. For an existing installation, check for updates in the same settings panel and apply the update.
+
+To install a downloaded build manually:
 
 1. Open [GitHub Releases](https://github.com/chxcode/obsidian-chx-mindmap/releases) and download `main.js`, `manifest.json` and `styles.css` from **the same release**. Starting with the 1.0.3 release workflow, these are the only uploaded release assets. Preserve the license notices embedded in `main.js`.
 2. Open your vault's configuration directory. The default is `.obsidian/`; if you use a custom configuration directory, use that instead.
@@ -51,6 +53,8 @@ The native `.chxmap` format is versioned JSON containing layouts, styles, node m
 | Import | `.chxmap`, JSON, SMM, SimpleMindMap `.smm.md`, Markdown, TXT outlines, old/new XMind, FreeMind, OPML and XLSX |
 | Export | PNG, JPG, SVG, PDF with clickable node links, JSON/SMM, Markdown, TXT, XMind, FreeMind, OPML, XLSX, DOCX, Mermaid and HTML |
 
+Markdown checkboxes retain their completion state. XMind floating topics appear as branches under their owners during editing and export back as floating topics with their available positions. XMind, FreeMind and OPML exports convert internal note links into Obsidian open links. Opening one requires access to the named vault and note.
+
 Import also accepts the `.mindweave` JSON format used by this project's **early private development build**. This does not imply compatibility with blktree's MindWeave plugin or its files.
 
 Cross-format export is a structural conversion, not a lossless backup. Tree structure, text, notes, links and tags are the main portable content. Images, special styling, summaries and relationship lines may not survive a round trip through another format. XLSX import reads the first worksheet's outline and cached values; it does not execute formulas. DOCX, HTML and spreadsheet exports are outline presentations.
@@ -64,6 +68,8 @@ Imports have limits on file size, nesting, node count and expanded archive size.
 Normal file switching and view closing commit the active text edit and wait for saving; exports also commit the current input. Forced termination or a system crash can interrupt the last asynchronous write.
 
 Before writing, the plugin atomically compares the file with the expected disk content. If an external change is detected, it leaves that file unchanged, creates a `.conflict-<timestamp>.chxmap` copy, and locks the view. Use **重新载入当前思维导图（冲突后使用）** (Reload current map after a conflict) to continue.
+
+If a map exceeds 16 MiB, the plugin writes the complete draft beside the source file as `<name>.recovery-<id>.json` and shows its path. Reduce large images in the open map and save again, or reduce the recovery JSON in a text editor and import it. Editable map blocks use the same recovery procedure.
 
 Local history retains up to 20 snapshots and approximately 20 MiB of document text per file under the plugin's `history/` directory. History is indexed by file path and does not automatically follow a renamed file. Back up that directory before uninstalling if you need to keep its history. History and conflict copies are local data, not encrypted backups.
 
@@ -83,9 +89,11 @@ Selecting an import file or local image reads the selected file, which may be ou
 
 ## Validation and known limits
 
+**1.0.4** passed 99 Node tests, 29 browser checks and 50 native acceptance groups on macOS with Obsidian 1.15.1. Tests covered saving and reopening, recovery of oversized drafts, actions bound to the original node, dialog dismissal, and format round trips. The AI tests used a local simulated response.
+
 The **1.0.3** revision passed 89 Node tests, TypeScript checks, source linting (0 errors; 766 advisory warnings), release-asset/license checks and 26 real-browser editor checks. New checks cover safe rich-text and SVG fragment rendering, CSS cursor behavior, and browser ZIP/DOCX execution with string-code generation disabled. Archive expansion and malformed-size limits remain tested. These are local/CI checks, not a claim that the community review passed.
 
-The earlier **1.0.2** passed 82 Node tests and 23 browser checks. Native Obsidian installation, Chinese editing, save/reopen, undo/redo and PNG export were checked only on the early **private 1.0.1** build; those results are not native verification of 1.0.3.
+The earlier **1.0.2** passed 82 Node tests and 23 browser checks. Native Obsidian installation, Chinese editing, save/reopen, undo/redo and PNG export were first checked on the **private 1.0.1** build.
 
 Complex multi-window lifecycles, cross-device synchronization races, all advanced native integrations, large-map performance and live AI requests are not comprehensively validated. Mobile is unsupported. The [validation record](docs/validation.md) includes the browser startup issue observed before the final successful run and separates historical evidence from current results.
 
