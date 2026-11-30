@@ -8,6 +8,16 @@ Core features are free and require no Chx MindMap account or subscription. Optio
 
 Version **1.0.5** improves outline and table editing, search, annotations, and split-pane layouts. Published versions are listed on [GitHub Releases](https://github.com/chxcode/obsidian-chx-mindmap/releases).
 
+## Screenshots
+
+A weekend city walk in the Sea Salt theme. The four branches cover the route, street observations, preparation and a travel journal.
+
+![A two-sided mind map of a weekend city walk, with four color-coded branches and a minimap](docs/screenshots/map-overview.png)
+
+| Node annotations in dark mode | Tasks in table view |
+| --- | --- |
+| [![A starred sunset stop with a callout and the node properties panel open](docs/screenshots/node-annotations.png)](docs/screenshots/node-annotations.png) | [![A walking checklist with completed tasks, tags and descriptions](docs/screenshots/task-table.png)](docs/screenshots/task-table.png) |
+
 ## Installation
 
 In **Settings → Community plugins**, browse for **Chx MindMap** to install and enable it. For an existing installation, check for updates in the same settings panel and apply the update.

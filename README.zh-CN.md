@@ -10,6 +10,16 @@ Chx MindMap 是一个独立的 Obsidian 桌面思维导图插件，提供中文�
 
 本版在独立 Obsidian 测试库通过了 11 组独立导图和 6 组 Markdown 内嵌导图验收。[验证记录](docs/validation.md)
 
+## 界面预览
+
+这张「周末城市漫步」导图使用海盐主题，把沿河路线、街巷观察、出发准备和回家后的整理分成四条支线。
+
+![周末城市漫步的双向导图，四条分支用不同颜色区分，左下角是小地图](docs/screenshots/map-overview.png)
+
+| 深色模式下的标注与标记 | 表格里的漫步清单 |
+| --- | --- |
+| [![深色画布中，河湾落日节点带有星标和日落提醒，右侧展开了节点属性](docs/screenshots/node-annotations.png)](docs/screenshots/node-annotations.png) | [![按出发前、沿途和回家后分组的待办清单，显示完成状态、标签与描述](docs/screenshots/task-table.png)](docs/screenshots/task-table.png) |
+
 ## 安装
 
 在「设置 → 第三方插件」中浏览社区插件，搜索 **Chx MindMap** 即可安装并启用。已安装的用户可在第三方插件设置中检查并安装更新。
