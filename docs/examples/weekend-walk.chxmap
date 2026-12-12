@@ -1,0 +1,204 @@
+{
+  "schemaVersion": 1,
+  "map": {
+    "layout": "mindMap",
+    "theme": {
+      "template": "default",
+      "config": {
+        "lineStyle": "curve",
+        "lineWidth": 2,
+        "lineColor": "#a49bdd",
+        "rootLineStartPositionKeepSameInCurve": true,
+        "root": {
+          "fillColor": "#6953ce",
+          "color": "#ffffff",
+          "fontSize": 23,
+          "fontWeight": "bold",
+          "borderRadius": 14,
+          "paddingX": 22,
+          "paddingY": 14
+        },
+        "second": {
+          "fillColor": "#ede9ff",
+          "borderWidth": 0,
+          "color": "#42357b",
+          "fontSize": 17,
+          "fontWeight": "bold",
+          "borderRadius": 10,
+          "paddingX": 16,
+          "paddingY": 10,
+          "marginX": 74,
+          "marginY": 34
+        },
+        "node": {
+          "fillColor": "transparent",
+          "fontSize": 15,
+          "color": "#34394d",
+          "paddingX": 12,
+          "paddingY": 6,
+          "marginX": 54,
+          "marginY": 12
+        }
+      }
+    },
+    "root": {
+      "data": {
+        "text": "周末城市漫步",
+        "uid": "walk-17",
+        "fontSize": 24,
+        "paddingX": 22,
+        "paddingY": 13
+      },
+      "children": [
+        {
+          "data": {
+            "text": "沿河慢走",
+            "uid": "walk-4",
+            "fillColor": "#d1f1eb",
+            "color": "#1d5148",
+            "lineColor": "#5fb7a5",
+            "fontSize": 17,
+            "borderRadius": 10
+          },
+          "children": [
+            {
+              "data": {
+                "text": "石桥集合",
+                "uid": "walk-1",
+                "lineColor": "#5fb7a5"
+              },
+              "children": []
+            },
+            {
+              "data": {
+                "text": "走过旧码头",
+                "uid": "walk-2",
+                "lineColor": "#5fb7a5"
+              },
+              "children": []
+            },
+            {
+              "data": {
+                "text": "在河湾看落日",
+                "uid": "walk-3",
+                "lineColor": "#5fb7a5"
+              },
+              "children": []
+            }
+          ]
+        },
+        {
+          "data": {
+            "text": "街巷观察",
+            "uid": "walk-8",
+            "fillColor": "#ffebc8",
+            "color": "#64482d",
+            "lineColor": "#de9b60",
+            "fontSize": 17,
+            "borderRadius": 10
+          },
+          "children": [
+            {
+              "data": {
+                "text": "留意门牌上的旧地名",
+                "uid": "walk-5",
+                "lineColor": "#de9b60"
+              },
+              "children": []
+            },
+            {
+              "data": {
+                "text": "拍一组街角招牌",
+                "uid": "walk-6",
+                "lineColor": "#de9b60"
+              },
+              "children": []
+            },
+            {
+              "data": {
+                "text": "记录巷口的声音",
+                "uid": "walk-7",
+                "lineColor": "#de9b60"
+              },
+              "children": []
+            }
+          ]
+        },
+        {
+          "data": {
+            "text": "出发之前",
+            "uid": "walk-12",
+            "fillColor": "#dce9ff",
+            "color": "#34496c",
+            "lineColor": "#819de2",
+            "fontSize": 17,
+            "borderRadius": 10
+          },
+          "children": [
+            {
+              "data": {
+                "text": "选一段步行路线",
+                "uid": "walk-9",
+                "lineColor": "#819de2"
+              },
+              "children": []
+            },
+            {
+              "data": {
+                "text": "下载离线地图",
+                "uid": "walk-10",
+                "lineColor": "#819de2"
+              },
+              "children": []
+            },
+            {
+              "data": {
+                "text": "带上手账和水壶",
+                "uid": "walk-11",
+                "lineColor": "#819de2"
+              },
+              "children": []
+            }
+          ]
+        },
+        {
+          "data": {
+            "text": "回家整理",
+            "uid": "walk-16",
+            "fillColor": "#fce0e7",
+            "color": "#68425e",
+            "lineColor": "#cd89b3",
+            "fontSize": 17,
+            "borderRadius": 10
+          },
+          "children": [
+            {
+              "data": {
+                "text": "画一张手绘路线",
+                "uid": "walk-13",
+                "lineColor": "#cd89b3"
+              },
+              "children": []
+            },
+            {
+              "data": {
+                "text": "挑出三张照片",
+                "uid": "walk-14",
+                "lineColor": "#cd89b3"
+              },
+              "children": []
+            },
+            {
+              "data": {
+                "text": "写下最喜欢的一站",
+                "uid": "walk-15",
+                "lineColor": "#cd89b3"
+              },
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

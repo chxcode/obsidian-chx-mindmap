@@ -110,10 +110,28 @@ function currentOriginalText(data: any): string {
   return original;
 }
 
-export function applyNumbering(root: any, enabled: boolean): void {
+// Older files can retain numbering fields after restoring the original title.
+// Repair only on a numbering action and never strip a user's own leading digit.
+function discardRestoredNumbers(data: Record<string,unknown>): void {
+  const tree = data.mwOriginalText;
+  const lines = data.mwOriginalLineText;
+  if (typeof tree === 'string' && (data.text === tree ||
+    (typeof lines === 'string' && data.text === numberLines(tree, !!data.richText)))) {
+    delete data.mwOriginalText;
+    delete data.mwNumberingIndex;
+  }
+  if (typeof lines === 'string' && (data.text === lines ||
+    (typeof data.mwNumberingIndex === 'string' && data.text === prefixText(lines, data.mwNumberingIndex + ' ', !!data.richText)))) {
+    delete data.mwOriginalLineText;
+  }
+}
+
+export function applyNumbering(root: any, enabled?: boolean): void {
   for (const { node, index } of flattenNodes(root)) {
     if (!node.data || typeof node.data !== 'object') continue;
     const data = node.data;
+    discardRestoredNumbers(data);
+    enabled ??= typeof data.mwOriginalText !== 'string';
     const original = currentOriginalText(data);
     if (enabled) {
       data.mwOriginalText = original;
@@ -126,9 +144,11 @@ export function applyNumbering(root: any, enabled: boolean): void {
   }
 }
 
-export function applyLineNumbers(node: any, enabled: boolean): void {
+export function applyLineNumbers(node: any, enabled?: boolean): void {
   if (!node?.data || typeof node.data !== 'object') return;
   const data = node.data;
+  discardRestoredNumbers(data);
+  enabled ??= typeof data.mwOriginalLineText !== 'string';
   const original = currentOriginalText(data);
   if (enabled) data.mwOriginalLineText = original;
   else delete data.mwOriginalLineText;
@@ -282,7 +302,7 @@ function isRecord(value: any): value is Record<string, any> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function sameJSON(a: any, b: any): boolean {
+export function sameJSON(a: any, b: any): boolean {
   if (a === b) return true;
   if (Array.isArray(a) || Array.isArray(b)) {
     return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, n) => sameJSON(value, b[n]));
@@ -309,7 +329,7 @@ function indexMapNodes(map: any): Map<string, any> {
 /**
  * Three-way save merge for validated JSON maps. Original is the native data,
  * baseline is the display snapshot, and current is the engine's edited map.
- * Omitted non-child fields are retained because the engine may not serialize
+ * Omitted third-party fields are retained because the engine may not serialize
  * fields it does not own. To clear a field explicitly, use an empty value/null.
  * A user action indistinguishable from baseline needs its own explicit edit.
  */
@@ -338,6 +358,10 @@ export function reconcileRenderedMap(original: any, baseline: any, current: any)
     const keys = new Set([...Object.keys(isRecord(before) ? before : {}), ...Object.keys(isRecord(shown) ? shown : {}), ...Object.keys(edited)]);
     const result: Record<string, any> = {};
     for (const name of keys) {
+      // These three editor-owned fields are present in the render baseline
+      // until the user restores the title, including via undo.
+      if (key === 'data' && (name === 'mwNumberingIndex' || name === 'mwOriginalText' || name === 'mwOriginalLineText') &&
+          own(shown, name) !== absent && own(edited, name) === absent) continue;
       const value = merge(own(before, name), own(shown, name), own(edited, name), name);
       if (value !== absent) Object.defineProperty(result, name, { value, enumerable: true, configurable: true, writable: true });
     }

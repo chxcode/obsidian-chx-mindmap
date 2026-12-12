@@ -6,17 +6,19 @@ Chx MindMap is an independent, MIT-licensed mind map editor for **desktop Obsidi
 
 Core features are free and require no Chx MindMap account or subscription. Optional AI generation connects to a service you choose, which may require a separate account and payment.
 
-Version **1.0.5** improves outline and table editing, search, annotations, and split-pane layouts. Published versions are listed on [GitHub Releases](https://github.com/chxcode/obsidian-chx-mindmap/releases).
+Version **1.0.6** adds a redesigned workspace and the Iris theme. It also protects root nodes and embedded maps, improves search and undo, and lets you export a branch or the whole tree. Published versions are listed on [GitHub Releases](https://github.com/chxcode/obsidian-chx-mindmap/releases).
 
 ## Screenshots
 
-A weekend city walk in the Sea Salt theme. The four branches cover the route, street observations, preparation and a travel journal.
+The [weekend walk example](docs/examples/weekend-walk.chxmap) uses the Iris (鸢尾) theme with custom colors for each branch and its connecting lines. Download the file into a test vault to edit it.
 
 ![A two-sided mind map of a weekend city walk, with four color-coded branches and a minimap](docs/screenshots/map-overview.png)
 
 | Node annotations in dark mode | Tasks in table view |
 | --- | --- |
 | [![A starred sunset stop with a callout and the node properties panel open](docs/screenshots/node-annotations.png)](docs/screenshots/node-annotations.png) | [![A walking checklist with completed tasks, tags and descriptions](docs/screenshots/task-table.png)](docs/screenshots/task-table.png) |
+
+[View the same map in dark mode](docs/screenshots/map-dark.png) · [View the checklist as an outline](docs/screenshots/outline.png)
 
 ## Installation
 
@@ -36,8 +38,8 @@ The plugin ID is `chx-mindmap`. New files use the `.chxmap` extension and are sa
 
 1. Create a map with **新建思维导图**. Double-click a node to edit its text.
 2. Press `Tab` to add a child, or `Enter` to add a sibling. You can also use the toolbar. If no node is selected, the add actions use the central node. Drag nodes to change their position in the hierarchy.
-3. Use the top toolbar to choose a layout or theme and switch between **导图** (map), **大纲** (outline) and **表格** (table).
-4. Select a node and open **属性** (Properties) to change its appearance, add a note or link, or choose a local image.
+3. Switch between **导图** (map), **大纲** (outline) and **表格** (table) at the top. In very narrow panes, use the **视图** menu. The lower-right controls zoom and fit the map. Click the percentage to reset to 100%.
+4. Select a node and open **属性** (Properties) to change its appearance, add a note or link, or choose a local image. In a narrow pane, press Esc, right-click empty canvas space or click × to dismiss the floating inspector.
 5. Click **保存** (Save) to commit the current text immediately. Close and reopen the `.chxmap` file to continue editing.
 
 Automatic saving normally runs 800 ms after a change; the delay is configurable. While a node text editor is open, background saving waits and shows **文字编辑中** (Editing text). It does not close the text editor or report uncommitted text as saved. Finish text editing to resume automatic saving, or use **保存** to commit and save immediately.
@@ -45,20 +47,22 @@ Automatic saving normally runs 800 ms after a change; the delay is configurable.
 ## Features and commands
 
 - **Editing:** rich text, LaTeX formulas, node colors, fonts, shapes, images, note links, notes, descriptions, tags, markers, checkboxes, numbering, summaries, relationship lines and outer frames. A rich-text toolbar appears during text editing.
-- **Views:** 14 engine layouts, seven custom color themes, editable outlines and tables, search/replace, a minimap and undo/redo. Fonts must be available on your computer.
+- **Views:** 14 layouts, eight color presets, editable outlines and tables, search/replace, a minimap and undo/redo. New maps use Iris (鸢尾). Existing maps keep their saved themes. Fonts must be available on your computer.
 - **Outline and table editing.** Click a row to select the target for node actions. Plain titles can be edited inline. Formatted titles open in the canvas rich-text editor, preserving emphasis and formulas.
-- **Search and replace.** Type in **搜索** and use Enter or Shift+Enter to move between individual occurrences. **替换此处** changes the highlighted occurrence.
-- **Branch focus:** **聚焦此分支** edits one branch with a separate undo history. Use **退出分支聚焦** to return to the full map.
+- **Search and replace.** Type in **搜索** and use Enter or Shift+Enter to move between individual occurrences. **替换此处** changes the highlighted occurrence. When the highlighted node differs from the selection, choose **选中此结果** to target the match or close search before deleting the original selection.
+- **Branch focus:** **聚焦此分支** edits one branch with a separate undo history. Use **退出分支聚焦** to return to the full map. Delete and Backspace protect the root of the map or focused branch.
 - **Presentation:** **演示** uses the left/right arrow keys to move through nodes; `Esc` exits. **填空** hides underlined text, which can be revealed by hovering or using presentation controls. **专注** hides toolbars; `Esc` returns.
 - **Free trees:** **＋ 自由树** adds an independent tree card. Drag its title to move it, resize its lower-right corner, and select its own layout. A document supports up to 16 free trees; free trees cannot contain further free trees.
 - **Import and backup.** Use **导入** to choose a file, then import the whole document as a new map or insert its main tree beneath the named node. The dialog shows how many free trees a branch import skips. In **导出**, select **Chx MindMap 导图（.chxmap）** for an editable backup that includes free trees. Standalone maps also offer a vault PNG with a copyable embed link.
-- **Editable Markdown embed:** **在当前笔记插入可编辑导图代码块** inserts a `chxmap` code block. Edit it in Reading view; changes are written back to the note. Drag the block to adjust its height.
+- **Editable Markdown embed:** **在当前笔记插入可编辑导图代码块** inserts a `chxmap` code block. Edit a standalone block in Reading view to save changes back to the note. Quoted blocks, callouts and ambiguous copies open read-only. Run the insert command again for another independently editable map.
 - **Markdown preview:** **以只读导图预览当前 Markdown** opens a read-only outline of the current Markdown note and refreshes when that note changes.
 - **Static preview:** **将当前导图保存为库内静态 PNG 预览** saves a PNG in the vault and offers a `![[...png]]` link to copy. Re-export it after editing the map to refresh the snapshot.
 
 ## File formats and limitations
 
-The native `.chxmap` format is versioned JSON containing layouts, styles, node metadata and free trees. Native JSON/SMM export is also suitable for retaining the document's map data.
+The native `.chxmap` format is versioned JSON containing layouts, styles, node metadata and free trees. Use `.chxmap` or full JSON for a complete backup.
+
+While focusing a branch, images and outlines default to **当前分支** (current branch). Select **整张导图** to include the rest of the tree. The in-vault PNG always uses the current tree. You can also export map images directly from outline and table views.
 
 | Operation | Formats |
 | --- | --- |
@@ -100,6 +104,8 @@ The current note, complete map and history are not automatically attached. Endpo
 Selecting an import file or local image reads the selected file, which may be outside the vault. Explicit exports save through the local download mechanism; the application or system determines the destination. Static PNG previews are written to the vault. Copy, cut, paste and **复制链接** (Copy link) actions access the system clipboard. Clicking an external node link opens its website or application. The note picker lists vault notes to help you create a link. See the [privacy details](PRIVACY.md) for storage and deletion information.
 
 ## Validation and known limits
+
+**1.0.6** passed 107 Node tests, 67 browser checks and 10 native test groups in an isolated vault on macOS with Obsidian 1.15.1. Layout checks covered seven pane widths in light and dark modes. See the [validation records](docs/validation.md).
 
 **1.0.4** passed 99 Node tests, 29 browser checks and 50 native acceptance groups on macOS with Obsidian 1.15.1. Tests covered saving and reopening, recovery of oversized drafts, actions bound to the original node, dialog dismissal, and format round trips. The AI tests used a local simulated response.
 

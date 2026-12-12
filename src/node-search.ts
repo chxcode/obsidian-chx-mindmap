@@ -116,15 +116,20 @@ export function renderedMatch(root: Element, query: string, occurrence: number):
   }
 }
 
-export function matchExcerpt(data: NodeData, query: string, occurrence: number) {
+// Keep the complete prefix so an edit after the hit can be committed safely.
+// A preceding insertion or moved occurrence requires explicit re-selection.
+export function matchLocation(data: NodeData, query: string, occurrence: number) {
   const runs = data.richText
     ? textRuns(DOMPurify.sanitize(data.text, {RETURN_DOM_FRAGMENT:true})).map(run => run.map(node => node.data).join(''))
     : [data.text];
-  for (const text of runs) {
+  for (const [index, text] of runs.entries()) {
     const found = offsets(text, query);
     if (occurrence >= found.length) { occurrence -= found.length; continue; }
     const start = found[occurrence], end = start + query.length;
-    return [text.slice(Math.max(0, start - 24), start), query, text.slice(end, end + 24)];
+    return {
+      anchor: JSON.stringify([...runs.slice(0,index),text.slice(0,end)]),
+      snippet: [text.slice(Math.max(0, start - 24), start), query, text.slice(end, end + 24)]
+    };
   }
   return undefined;
 }

@@ -57,6 +57,7 @@ export function createDialog(host: HTMLElement, title: string, options: DialogOp
     const actions = el('div', confirmation, 'mw-dialog-actions');
     const keep = button(actions, '继续编辑', resume);
     button(actions, '放弃修改', close);
+    keep.classList.add('mw-primary');
     keep.focus();
   }
   overlay.addEventListener('pointerdown', event => {
@@ -116,6 +117,7 @@ export function textDialog(host: HTMLElement, title: string, initial: string,
       dialog.close();
     } finally { apply.disabled = false; input.readOnly = false; }
   });
+  apply.classList.add('mw-primary');
   input.focus();
   return dialog.overlay;
 }

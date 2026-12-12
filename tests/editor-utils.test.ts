@@ -58,6 +58,19 @@ test('hierarchical numbering is idempotent and restores exact original rich cont
   assert.equal('mwOriginalText' in root.data, false);
 });
 
+test('first toggle repairs stale saved numbering without removing leading numbers', () => {
+  const root: any = { data: { text: '1 本周', mwNumberingIndex: '1', mwOriginalText: '1 本周' } };
+  applyNumbering(root);
+  assert.equal(root.data.text, '1 1 本周');
+  applyNumbering(root);
+  assert.deepEqual(root.data, { text: '1 本周' });
+  const row: any = { data: { text: '1. 正文', mwOriginalLineText: '1. 正文' } };
+  applyLineNumbers(row);
+  assert.equal(row.data.text, '1. 1. 正文');
+  applyLineNumbers(row);
+  assert.deepEqual(row.data, { text: '1. 正文' });
+});
+
 test('line numbers count blank lines, do not accumulate and restore exact text', () => {
   const node: any = { data: { text: 'first\n\nthird' } };
   applyLineNumbers(node, true);
@@ -100,6 +113,26 @@ test('line numbering preserves inline rich formatting and later rich edits', () 
   node.data.text = '<p>1. <b>Changed</b></p><p>2. <i>Second</i></p>';
   applyLineNumbers(node, false);
   assert.equal(node.data.text, '<p><b>Changed</b></p><p><i>Second</i></p>');
+});
+
+test('numbering can be restored and applied again across native saves without losing other fields', () => {
+  let saved: any = { root: { data: { uid: 'r', text: '<p>1 原有数字</p>', richText: true, custom: { keep: true } },
+    children: [{ data: { uid: 'c', text: '1. 标题\n正文' } }] } };
+  const original = structuredClone(saved);
+  for (let i = 0; i < 3; i++) {
+    for (const enable of [true, false]) {
+      const baseline = structuredClone(saved);
+      const current = structuredClone(saved);
+      delete current.root.data.custom;
+      applyNumbering(current.root, enable);
+      applyLineNumbers(current.root.children[0], enable);
+      saved = JSON.parse(JSON.stringify(reconcileRenderedMap(saved, baseline, current)));
+      if (enable) {
+        assert.equal(saved.root.data.text, '<p>1 1 原有数字</p>');
+        assert.equal(saved.root.children[0].data.text, '1.1 1. 1. 标题\n2. 正文');
+      } else assert.deepEqual(saved, original);
+    }
+  }
 });
 
 test('collectTags preserves first appearance while ignoring malformed and empty values', () => {

@@ -1,3 +1,6 @@
+import {verifyWorkspace} from './browser-workspace';
+import {verifyEditSafety} from './browser-edit-safety';
+import {verifyExports} from './browser-export';
 import {verifyImportHistory, verifyInsertHistory} from './browser-insert-history';
 import {checkWidthDragAndMenuCleanup} from './browser-lifecycle';
 import {verifyCanvasAppearance} from './browser-canvas-appearance';
@@ -256,3 +259,18 @@ outlineChecks.onclick = async () => {
   try { result.textContent = 'PASS: '+(await verifyOutlineEditing()).join(' / '); }
   catch (error) { result.textContent = 'FAIL: '+String(error); }
 };
+
+function addSuite(label:string, run:()=>Promise<string[]>) {
+  const control = document.createElement('button');
+  control.textContent = label;
+  document.getElementById('testbar')!.append(control);
+  control.onclick = async () => {
+    const result = document.getElementById('result')!;
+    result.textContent = '运行中…';
+    try { result.textContent = 'PASS: '+(await run()).join(' / '); }
+    catch (error) { result.textContent = 'FAIL: '+String(error); }
+  };
+}
+addSuite('验证编辑安全',verifyEditSafety);
+addSuite('验证导出范围',verifyExports);
+addSuite('验证新版界面',verifyWorkspace);

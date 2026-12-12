@@ -9,7 +9,10 @@ interface EngineHistory {
 const singleInsert = new Set(['INSERT_NODE','INSERT_CHILD_NODE','INSERT_PARENT_NODE']);
 const multiInsert = new Set(['INSERT_MULTI_NODE','INSERT_MULTI_CHILD_NODE']);
 
-export function stabilizeInsertHistory(history: EngineHistory, doc: Document, defaultLabels: readonly string[]): void {
+export function stabilizeEditHistory(
+  history: EngineHistory, doc: Document, defaultLabels: readonly string[],
+  canRemove: (targets:unknown) => boolean
+): void {
   const paragraph = doc.createElement('p');
   const asParagraph = (value: string) => {
     paragraph.textContent = value;
@@ -55,6 +58,15 @@ export function stabilizeInsertHistory(history: EngineHistory, doc: Document, de
   // the engine's history timer. Undo/redo are never asked to create history.
   const exec = history.exec.bind(history);
   history.exec = (name,...args) => {
+    // The engine binds keyboard shortcuts directly to exec, bypassing toolbar handlers.
+    // A cut takes a callback as its first argument and always uses the current selection.
+    if (name === 'REMOVE_NODE' || name === 'REMOVE_CURRENT_NODE' || name === 'CUT_NODE') {
+      if (!canRemove(name === 'CUT_NODE' ? undefined : args[0])) return;
+      history.originAddHistory();
+      exec(name,...args);
+      history.originAddHistory();
+      return;
+    }
     const single = singleInsert.has(name);
     if (!single && !multiInsert.has(name)) return exec(name,...args);
     if (single && args[2]) args[2] = prepareTitle(args[2] as NodeData);

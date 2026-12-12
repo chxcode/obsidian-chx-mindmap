@@ -20,7 +20,40 @@ interface Row {
   label: string;
   checkbox?: HTMLInputElement;
   tags?: HTMLElement;
+  tagLabels?: string[];
   description?: HTMLElement;
+}
+
+// Draw unbroken guides only for ancestors that have another child below.
+// One decorative element per row keeps the DOM shallow even on deep maps.
+function updateGuides(element:HTMLElement, depth:number, remaining:number[], table:boolean) {
+  const level = Math.min(depth, table ? 6 : 10);
+  const rails:string[] = [];
+  for (let i=0; i<level; i++) {
+    if (remaining[i] > 0) rails.push('calc(var(--mw-start) + '+i+' * var(--mw-step)) 0 currentColor');
+  }
+  element.style.setProperty('--mw-level', String(level));
+  element.style.setProperty('--mw-rails', rails.join(',') || 'none');
+  element.classList.toggle('mw-row-root', !depth);
+  element.classList.toggle('mw-row-branch', remaining[depth] > 0);
+  element.classList.toggle('mw-row-deep', depth > level);
+  element.classList.toggle('mw-row-continuation', remaining[depth-1] > 0);
+}
+
+function renderTags(row:Row, tags:unknown) {
+  if (!row.tags) return;
+  const labels = (Array.isArray(tags) ? tags as unknown[] : [])
+    .map(tag => typeof tag === 'object' && tag !== null && 'text' in tag ? tag.text : tag)
+    .filter((tag):tag is string => typeof tag === 'string' && !!tag.trim());
+  if (labels.length === row.tagLabels?.length && labels.every((text,i)=>text===row.tagLabels?.[i])) return;
+  row.tagLabels = labels;
+  row.tags.replaceChildren();
+  for (const text of labels) {
+    const badge = el('span',row.tags,'mw-row-tag',text);
+    let hash=0;
+    for (let i=0; i<text.length; i++) hash=(hash*31+text.charCodeAt(i))|0;
+    badge.dataset.tone=String(Math.abs(hash)%5);
+  }
 }
 
 // The engine wraps even plain titles in one paragraph. Anything richer must
@@ -77,17 +110,22 @@ export class OutlineView {
         for (const label of ['节点','待办','标签','描述']) el('span',header,'',label);
       }
     }
-    const present = new Set<string>();
+    const present = new Set<string>(), remaining:number[] = [];
     let previous:Element|null = table ? this.host.firstElementChild : null;
     for (const {node,depth} of flattenNodes(root)) {
-      const uid = node.data.uid;
+      const data = (node as MapNode).data;
+      const uid = data.uid;
       if (!uid) continue;
+      remaining.length = depth;
+      if (depth) remaining[depth-1]--;
+      remaining.push((node as MapNode).children?.length ?? 0);
       present.add(uid);
       let row = this.rows.get(uid);
       if (!row) {
         const element = this.host.ownerDocument.createElement('div');
         element.className = 'mw-outline-row';
         element.dataset.uid = uid;
+        el('span',element,'mw-row-guides').setAttribute('aria-hidden','true');
         element.tabIndex = -1;
         element.addEventListener('click',event => {
           if (!(event.target as Element).closest('input,button')) element.focus({preventScroll:true});
@@ -109,13 +147,13 @@ export class OutlineView {
           row.checkbox.type = 'checkbox';
           const checkbox = row.checkbox;
           checkbox.onchange = () => this.actions.task(uid,checkbox.checked);
-          row.tags = el('span',element);
-          row.description = el('span',element);
+          row.tags = el('span',element,'mw-row-tags');
+          row.description = el('span',element,'mw-row-description');
         }
       }
 
-      if (!row.title || row.text !== node.data.text || row.rich !== !!node.data.richText) {
-        const {label,rich} = projectTitle(node.data,this.host.ownerDocument);
+      if (!row.title || row.text !== data.text || row.rich !== !!data.richText) {
+        const {label,rich} = projectTitle(data,this.host.ownerDocument);
         if (!row.title || (row.title.tagName === 'BUTTON') !== rich) {
           row.title?.remove();
           if (rich) {
@@ -130,25 +168,27 @@ export class OutlineView {
         if (row.title.tagName === 'INPUT') {
           const input = row.title as HTMLInputElement;
           if (input.value !== label) input.value = label;
+          input.title = label;
+          input.placeholder = '未命名节点';
           input.setAttribute('aria-label','节点标题：'+label);
         } else {
           row.title.textContent = label || '未命名节点';
-          row.title.title = '编辑富文本';
+          row.title.title = '编辑富文本 · '+label;
           row.title.setAttribute('aria-label','编辑富文本：'+label);
         }
-        row.text = node.data.text;
-        row.rich = !!node.data.richText;
+        row.text = data.text;
+        row.rich = !!data.richText;
         row.label = label;
       }
       row.title.disabled = readonly;
-      row.title.style.paddingLeft = (depth*20+8)+'px';
+      updateGuides(row.element,depth,remaining,table);
       row.element.classList.toggle('mw-row-selected',uid === this.selected);
       if (row.checkbox && row.tags && row.description) {
-        row.checkbox.checked = taskState(node.data) === true;
+        row.checkbox.checked = taskState(data) === true;
         row.checkbox.disabled = readonly;
         row.checkbox.setAttribute('aria-label','待办：'+row.label);
-        row.tags.textContent = (node.data.tag || []).map((tag:string | {text:string}) => typeof tag === 'string' ? tag : tag.text).join(', ');
-        row.description.textContent = node.data.mwDescription || '';
+        renderTags(row,data.tag);
+        row.description.textContent = typeof data.mwDescription === 'string' ? data.mwDescription : '';
       }
       const next:Element|null = previous ? previous.nextElementSibling : this.host.firstElementChild;
       if (next !== row.element) this.host.insertBefore(row.element,next);

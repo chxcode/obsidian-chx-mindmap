@@ -3,9 +3,9 @@ import {
   FuzzySuggestModal, MarkdownView, MarkdownRenderChild, PluginSettingTab, Setting,
   normalizePath, requestUrl, type MarkdownPostProcessorContext, type ViewStateResult,
 } from 'obsidian';
-import { MapEditor, type EditorOptions } from './editor';
+import { MapEditor, newWorkspaceDocument, type EditorOptions } from './editor';
 import { VisibleMount } from './visible-mount';
-import { createDocument, parseDocument, serializeDocument, MAX_INPUT_BYTES, type MindMapDocument } from './model';
+import { parseDocument, serializeDocument, MAX_INPUT_BYTES, type MindMapDocument } from './model';
 import { importFile } from './formats';
 import { plainText, safeUrl } from './editor-utils';
 import { SaveQueue } from './persistence';
@@ -68,7 +68,7 @@ export default class ChxMindMapPlugin extends Plugin {
       return true;
     } });
     this.addCommand({ id: 'insert-map-block', name: '在当前笔记插入可编辑导图代码块', editorCallback: editor => {
-      const doc = createDocument();
+      const doc = newWorkspaceDocument();
       doc.mwBlockId = crypto.randomUUID();
       editor.replaceSelection(`\n\n\`\`\`chxmap\n${serializeDocument(doc)}\`\`\`\n\n`);
     } });
@@ -79,7 +79,7 @@ export default class ChxMindMapPlugin extends Plugin {
       return true;
     } });
     this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
-      if (file instanceof TFolder) menu.addItem(item => item.setTitle('新建 ChxMindMap 思维导图').setIcon('git-branch').onClick(() => this.run(() => this.createMap(createDocument(), file.path))));
+      if (file instanceof TFolder) menu.addItem(item => item.setTitle('新建 ChxMindMap 思维导图').setIcon('git-branch').onClick(() => this.run(() => this.createMap(newWorkspaceDocument(), file.path))));
       if (file instanceof TFile && file.extension === 'md') menu.addItem(item => item.setTitle('只读导图预览').setIcon('git-branch').onClick(() => this.run(async () => {
         await this.app.workspace.getLeaf('split').setViewState({ type: PREVIEW_VIEW, state: { path: file.path }, active: true });
       })));
@@ -159,7 +159,7 @@ export default class ChxMindMapPlugin extends Plugin {
     return path;
   }
 
-  async createMap(doc = createDocument(), folder = this.settings.folder): Promise<TFile> {
+  async createMap(doc = newWorkspaceDocument(), folder = this.settings.folder): Promise<TFile> {
     const text = serializeDocument(doc);
     const path = await this.uniquePath(folder, doc.map.root.data.text, 'chxmap');
     const file = await this.app.vault.create(path, text);
@@ -578,7 +578,12 @@ class EmbeddedMap extends MarkdownRenderChild {
   private async mount(): Promise<void> {
     const file = this.plugin.app.vault.getAbstractFileByPath(this.context.sourcePath);
     if (file instanceof TFile && file.extension === 'md') this.file = file;
-    const editable = !!this.file && readChxMapFence(await this.plugin.app.vault.read(this.file), this.baseline) !== null;
+    // A nested renderer may receive the same stripped body as a top-level
+    // fence. Bind writes to the original source line as well as its contents.
+    const nested = this.containerEl.closest('blockquote, .callout, li');
+    const sourceLine = nested ? undefined : this.context.getSectionInfo(this.containerEl)?.lineStart;
+    const editable = !!this.file && sourceLine !== undefined &&
+      readChxMapFence(await this.plugin.app.vault.read(this.file), this.baseline, sourceLine) !== null;
     if (editable && this.file) {
       const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(this.baseline));
       const id = typeof this.doc.mwBlockId === 'string' ? this.doc.mwBlockId : [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -591,13 +596,13 @@ class EmbeddedMap extends MarkdownRenderChild {
       this.recovery = this.plugin.createDraftRecovery(sourceFile);
       this.queue = new SaveQueue({
         initial: this.baseline,
-        read: async () => readChxMapFence(await this.plugin.app.vault.read(sourceFile), this.baseline) ?? '\u0000chxmap-fence-changed',
+        read: async () => readChxMapFence(await this.plugin.app.vault.read(sourceFile), this.baseline, sourceLine) ?? '\u0000chxmap-fence-changed',
         write: async () => { throw new Error('代码块保存必须使用原子更新'); },
         compareAndWrite: async (expected, next) => {
           await this.plugin.snapshot(this.historyIdentity, expected);
           let matched = false;
           await this.plugin.app.vault.process(sourceFile, markdown => {
-            const updated = replaceChxMapFence(markdown, expected, next);
+            const updated = replaceChxMapFence(markdown, expected, next, sourceLine);
             if (updated === null) return markdown;
             matched = true;
             return updated;
@@ -658,7 +663,8 @@ class EmbeddedMap extends MarkdownRenderChild {
         onSave: () => this.saveNow(),
         onAI: editable ? topic => this.plugin.generate(topic) : undefined,
       }));
-      this.editor.setStatus(editable ? '可编辑代码块 · 自动保存到当前笔记' : '只读预览 · 未找到唯一可安全更新的源代码块');
+      this.editor.setStatus(editable ? '可编辑代码块 · 自动保存到当前笔记' :
+        nested ? '只读预览 · 请将导图代码块独立放在正文中' : '只读预览 · 源代码块重复或位置不明确');
     }, error => {
       this.containerEl.empty();
       el('p', this.containerEl, 'mw-error', `无法载入导图：${errorText(error)}`);

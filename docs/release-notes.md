@@ -1,9 +1,11 @@
-# Chx MindMap 1.0.5
+# Chx MindMap 1.0.6
 
-- In outline and table views, node actions follow the selected row. Insertions, deletions, undo and redo update the rows immediately. Plain titles stay editable inline. Titles containing formatting or formulas open in the canvas rich-text editor.
-- Search stays next to the canvas. Enter and Shift+Enter move between individual matches, and Replace this occurrence changes only the highlighted match.
-- Annotations and markers are available at the top of the node inspector. Callouts have their own text and background colors. Narrow panes can expand the inspector and minimap on demand.
-- Focus mode offers a visible exit button. Leaving a presentation restores the previous view, zoom and pan. Node menus support keyboard navigation.
-- Import a file as a new map or insert its main tree beneath a named node. When an import includes free trees, the dialog explains which choice keeps them. The export menu includes a directly editable .chxmap backup and a vault PNG with a copyable embed link.
-- Undoing a new branch takes one step. Repeated undo and redo preserve imported titles containing `<` and `&`, rich text, and formulas.
-- Closing a map releases its node-resize listeners. Pressing Esc during a resize restores the previous width.
+- Switch between map, outline and table views from the header. Zoom, fit or click the percentage to reset the canvas to 100%.
+- Select a node to access callouts, markers, tasks and links. The inspector shows the current colors and provides quick swatches.
+- New maps use the Iris theme with curved branches and adaptive text. Existing maps retain their colors. Outline and table views show hierarchy guides, completed tasks and color-coded tags.
+- Delete and Backspace protect the center topic, including a focused branch and selections that contain the root.
+- Embedded maps check their source location before writing. Quoted blocks and ambiguous copies open read-only to protect the original note.
+- Search and replace commits active text edits and asks you to locate a changed match again. Use **选中此结果** to select the highlighted node before deleting it.
+- Export map images directly from outline and table views. When focused on a branch, choose the current branch or the whole tree. Editable .chxmap and full JSON backups keep the complete document.
+- Undo theme changes and table checkboxes independently of prior text edits. Restore the default theme, reuse numbering after reopening, and change task status from the node menu.
+- In narrow panes, opening Properties keeps the selected node visible. Press Esc, right-click empty canvas space or click × to close the floating inspector.

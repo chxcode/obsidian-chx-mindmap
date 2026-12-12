@@ -1,4 +1,5 @@
-import {stabilizeInsertHistory} from './engine-history';
+import {brand, colorPreview, glyph, illustrate, irisTheme, picker, tool, views, viewSwitch, zoomTools, type Glyph} from './workspace-ui';
+import {stabilizeEditHistory} from './engine-history';
 import {paperInk, pickerColor} from './canvas-appearance';
 import MindMap from 'simple-mind-map/index.js';
 import Drag from 'simple-mind-map/src/plugins/Drag.js';
@@ -14,14 +15,15 @@ import MiniMap from 'simple-mind-map/src/plugins/MiniMap.js';
 import RainbowLines from 'simple-mind-map/src/plugins/RainbowLines.js';
 import NodeImgAdjust from 'simple-mind-map/src/plugins/NodeImgAdjust.js';
 import DOMPurify from 'dompurify';
-import {exportLinkedPdf} from './pdf-export';
-import {createDocument, MAX_INPUT_BYTES, type MindMapDocument} from './model';
+import {exportLinkedPdf, type PdfNodeLink} from './pdf-export';
+import {branchExportDocument, type ExportEngine, type ExportMap, type RenderedNode} from './export-scope';
+import {createDocument, MAX_INPUT_BYTES, type MindMapDocument, type MapNode, type NodeData} from './model';
 import {importFile,exportFile,taskState} from './formats';
-import {flattenNodes,plainText,safeUrl,applyNumbering,applyLineNumbers,collectTags,sanitizeMapForRender,reconcileRenderedMap} from './editor-utils';
+import {flattenNodes,plainText,safeUrl,applyNumbering,applyLineNumbers,collectTags,sanitizeMapForRender,reconcileRenderedMap,sameJSON} from './editor-utils';
 import {el,button,select,field,textDialog,createDialog,download} from './ui';
 import {BoardHistory} from './board-history';
 import {hasRichTitle,OutlineView} from './outline-view';
-import {literalNodeText,nodeMatches,matchExcerpt,renderedMatch,paintMatch} from './node-search';
+import {literalNodeText,nodeMatches,matchLocation,renderedMatch,paintMatch} from './node-search';
 import {FreeTreeBoard} from './free-trees';
 import {cloneImportedMap} from './import-tree';
 import {disposeEngine} from './engine-lifecycle';
@@ -30,6 +32,61 @@ for(const plugin of [Drag,Select,KeyboardNavigation,RichText,Formula,Associative
 
 export const layouts:[string,string][]=[['logicalStructure','向右逻辑图'],['logicalStructureLeft','向左逻辑图'],['mindMap','思维导图'],['organizationStructure','组织结构'],['catalogOrganization','目录组织'],['timeline','水平时间轴'],['timeline2','交错时间轴'],['verticalTimeline','竖向时间轴'],['verticalTimeline2','竖向时间轴Ⅱ'],['verticalTimeline3','竖向时间轴Ⅲ'],['fishbone','鱼骨图'],['fishbone2','鱼骨图Ⅱ'],['rightFishbone','向右鱼骨图'],['rightFishbone2','向右鱼骨图Ⅱ']];
 const palettes:Record<string,string[]>={ '海盐':['#147d92','#c8edf0','#f2fafb','#183b43'], '青竹':['#37745b','#dcead9','#f7faf5','#233a2b'], '暮色':['#6154a4','#e7e2f5','#f8f6fe','#363047'], '珊瑚':['#ba605b','#fae0da','#fff9f6','#553b38'], '夜航':['#9ab6ff','#354159','#202630','#e4eafa'], '中国色':['#b83b39','#f2e3c3','#faf6eb','#483b31'], '马卡龙':['#db8bb1','#f4dcec','#fcf8fb','#614756']};
+const presetThemes = new Map<string,object>(Object.entries(palettes).map(([name,[accent,branch,paper,ink]]) => [name, {
+  backgroundColor:paper, lineColor:accent,
+  root:{fillColor:accent,color:paperInk(accent),fontSize:26,borderRadius:14},
+  second:{fillColor:branch,color:ink,fontSize:18,borderRadius:10},
+  node:{fillColor:paper,color:ink,fontSize:16},
+}]));
+
+interface EditorNode {
+  isRoot:boolean;
+  nodeData:MapNode;
+  group:{node:SVGElement};
+  active():void;
+  getData():NodeData;
+  getData(key:'uid'|'text'):string;
+}
+
+interface EditorAppearance {
+  theme?: {config?:object};
+  mwFollowHostAppearance?:boolean;
+}
+
+// The vendor package has no declarations for the command/selection APIs.
+interface EditingEngine {
+  command: {
+    originAddHistory():void;
+    pause():void;
+    clearHistory():void;
+    recovery():void;
+    history:string[];
+    activeHistoryIndex:number;
+  };
+  renderer: {
+    activeNodeList: EditorNode[];
+    findNodeByUid(uid:string): EditorNode | undefined;
+    clearActiveNodeList():void;
+    textEdit:{isShowTextEdit():boolean; hideEditTextBox():void};
+  };
+  richText?:{showTextEdit:boolean; isCompositing:boolean};
+  view:{translateXY(x:number,y:number):void; fit():void};
+  getData():MapNode;
+  getData(config:true):{root:MapNode};
+  updateData(root:MapNode):void;
+  getCustomThemeConfig():object;
+  setThemeConfig(config:object):void;
+}
+
+presetThemes.set('鸢尾',irisTheme);
+
+// Only newly created maps use the new preset. Older maps keep their stored paper and styles.
+export function newWorkspaceDocument(title?:string) {
+  const doc=createDocument(title);
+  doc.map.theme.config=structuredClone(irisTheme);
+  return doc;
+}
+
 export interface EditorOptions {
   onImportNew?: (doc: MindMapDocument) => Promise<void>;
   onVaultPreview?: () => Promise<void>;
@@ -42,7 +99,7 @@ export class MapEditor {
   private composingOutline = false;
   private compactInspectorOpen = false;
   private wideInspectorOpen = true;
-  private readonly openInspectorSections = new Set<string>();
+  private readonly openInspectorSections = new Set<string>(['样式']);
   private inspectorUid?: string;
   private compact: boolean;
   private inspectorButton: HTMLButtonElement;
@@ -50,13 +107,18 @@ export class MapEditor {
   private writeControls: Array<HTMLButtonElement | HTMLSelectElement> = [];
   private searchButton: HTMLButtonElement;
   private modeSelect: HTMLSelectElement;
+  private themeSelect: HTMLSelectElement;
+  private selectView:(mode:string)=>void;
+  private refreshTheme:()=>void;
+  private refreshMode:()=>void;
   private zenButton: HTMLButtonElement;
   private exitZen: HTMLButtonElement;
   private searchPanel?: HTMLElement;
+  private searchHit?: string;
   private closeSearch?: (restoreFocus?: boolean) => void;
   private presentation?: {mode:string; view:unknown; scroll:number; status:string; trigger:HTMLElement | null};
   private closeContext?: () => void;
-  private boardHistory?:BoardHistory;
+  private boardHistory:BoardHistory;
   private freeTrees?:FreeTreeBoard;private inertiaFrame=0;
   engine:any; root:HTMLDivElement; canvas:HTMLDivElement; inspector:HTMLDivElement; outline:HTMLDivElement; status:HTMLElement; mini:HTMLElement;
   private observer:ResizeObserver;private original:MindMapDocument;private baseline:any;private active:any[]=[];private disposed=false;private loading=true;private changeTimer?:ReturnType<typeof setTimeout>;private mode='map';private blank=false;private focused:string|null=null;private focusRoot:any=null;private focusHistory?:{history:any[];index:number};private presentIndex=-1;private readonly:boolean;private cleanup:Array<()=>void>=[];
@@ -65,23 +127,55 @@ export class MapEditor {
     this.root=el('div',host,'mw-editor');this.root.tabIndex=0;
     this.compact = this.root.clientWidth <= 720;
     this.wideInspectorOpen = options.allowFreeTrees !== false;
-    const header=el('div',this.root,'mw-header');el('strong',header,'mw-brand','Chx MindMap');el('span',header,'mw-muted','思维导图');this.status=el('span',header,'mw-status','正在载入…');
-    this.writeControls.push(button(header,'保存',()=>options.onSave()), button(header,'导入',()=>this.pickImport()));
-    button(header,'导出',()=>this.exportDialog());
-    if(options.onHistory)this.writeControls.push(button(header,'历史',options.onHistory));
+    const header=el('div',this.root,'mw-header');
+    const identity=el('div',header,'mw-identity');
+    brand(identity);
+    this.status=el('span',identity,'mw-status','正在载入…');
+    this.status.setAttribute('role','status');
+    const files=el('div',header,'mw-file-actions');
+    this.writeControls.push(tool(files,'save','保存',()=>options.onSave(),'保存 (⌘ / Ctrl + S)'));
+    if(options.onHistory)this.writeControls.push(tool(files,'history','历史',options.onHistory));
+    this.writeControls.push(tool(files,'import','导入',()=>this.pickImport()));
+    tool(files,'export','导出',()=>this.exportDialog()).classList.add('mw-primary');
+    this.selectView=viewSwitch(header,v=>this.setMode(v));
+    this.selectView('map');
+
     const toolbar=el('div',this.root,'mw-toolbar');
+    const history=el('div',toolbar,'mw-group mw-undo');
+    this.writeControls.push(tool(history,'back','↶',()=>this.command('BACK'),'撤销',true),
+      tool(history,'forward','↷',()=>this.command('FORWARD'),'重做',true));
+    const edit=el('div',toolbar,'mw-group mw-insert');
     this.writeControls.push(
-      button(toolbar,'＋ 子节点',()=>this.command('INSERT_CHILD_NODE')),
-      button(toolbar,'＋ 同级',()=>this.command('INSERT_NODE')),
-      button(toolbar,'删除',()=>this.command('REMOVE_NODE')),
-      button(toolbar,'↶',()=>this.command('BACK'),'撤销'),
-      button(toolbar,'↷',()=>this.command('FORWARD'),'重做'),
-      select(toolbar,layouts,doc.map.layout||'logicalStructure',v=>{if(!this.readonly){this.engine.setLayout(v);this.changed();}},'布局'),
-      select(toolbar,[['','主题'],...Object.keys(palettes).map(k=>[k,k] as [string,string])],'',v=>this.theme(v),'主题'),
+      tool(edit,'child','＋ 子节点',()=>this.command('INSERT_CHILD_NODE'),'添加子节点 (Tab)'),
+      tool(edit,'sibling','＋ 同级',()=>this.command('INSERT_NODE'),'添加同级节点 (Enter)'),
+      tool(edit,'trash','删除',()=>this.command('REMOVE_NODE'),'删除',true),
     );
+    const appearance=el('div',toolbar,'mw-group mw-appearance');
+    const layout=select(appearance,layouts,doc.map.layout||'logicalStructure',v=>{
+      if(!this.readonly){this.engine.setLayout(v);this.changed();}
+    },'布局');
+    picker(appearance,layout,'map');
+    this.themeSelect=select(appearance,[['','默认主题'],...Array.from(presetThemes.keys(),k=>[k,k] as [string,string]),['custom','自定义']],'',v=>this.theme(v),'主题');
+    this.themeSelect.options[this.themeSelect.options.length-1].disabled=true;
+    this.refreshTheme=picker(appearance,this.themeSelect,'style');
+    this.writeControls.push(layout,this.themeSelect);
     for(const control of this.writeControls) control.disabled=this.readonly;
-    this.modeSelect=select(toolbar,[['map','导图'],['outline','大纲'],['table','表格']],'map',v=>this.setMode(v),'视图');
-    this.searchButton=button(toolbar,'搜索',()=>this.searchDialog());button(toolbar,'演示',()=>this.startPresentation());button(toolbar,'填空',()=>{this.blank=!this.blank;this.root.classList.toggle('mw-blank',this.blank);});this.zenButton=button(toolbar,'专注',()=>this.setZen(true));button(toolbar,'适应',()=>this.engine.view.fit());button(toolbar,'−',()=>this.engine.view.narrow());button(toolbar,'＋',()=>this.engine.view.enlarge());this.inspectorButton=button(toolbar,'属性',()=>{
+    this.modeSelect=select(appearance,views,'map',v=>this.setMode(v),'视图');
+    this.refreshMode=picker(appearance,this.modeSelect,'layers');
+    this.modeSelect.parentElement!.classList.add('mw-view-picker');
+    const more=el('div',toolbar,'mw-group mw-tools');
+    this.searchButton=tool(more,'search','搜索',()=>this.searchDialog(),'搜索与替换');
+    this.searchButton.setAttribute('aria-expanded','false');
+    tool(more,'present','演示',()=>this.startPresentation());
+    const blank=tool(more,'blank','填空',()=>{
+      this.blank=!this.blank;
+      this.root.classList.toggle('mw-blank',this.blank);
+      blank.setAttribute('aria-pressed',String(this.blank));
+    },'填空练习');
+    blank.setAttribute('aria-pressed','false');
+    this.zenButton=tool(more,'zen','专注',()=>this.setZen(true),'进入专注');
+    const props=el('div',toolbar,'mw-group mw-props');
+    this.inspectorButton=tool(props,'panel','属性',()=>{
       if(this.compact)this.compactInspectorOpen=!this.compactInspectorOpen;
       else this.wideInspectorOpen=!this.wideInspectorOpen;
       this.syncInspectorLayout();
@@ -92,6 +186,7 @@ export class MapEditor {
       this.miniButton.setAttribute('aria-expanded',String(open));
       this.mini.classList.toggle('mw-mini-open',open);
     });
+    illustrate(this.miniButton,'compass');
     this.miniButton.classList.add('mw-mini-toggle');
     this.miniButton.setAttribute('aria-expanded','false');
     this.syncInspectorLayout();
@@ -122,12 +217,13 @@ export class MapEditor {
     const viewData = restoredViewport(safe.view);
     this.syncPaperAppearance(safe.theme?.config);
     this.engine=new MindMap({el:this.canvas,data:safe.root,layout:safe.layout||'logicalStructure',theme:'default',themeConfig:safe.theme?.config||{},readonly:this.readonly,fit:!viewData,viewData,defaultInsertSecondLevelNodeText:'分支主题',defaultInsertBelowSecondLevelNodeText:'子主题',enableShortcutOnlyWhenMouseInSvg:false,customCheckEnableShortcut:(e:KeyboardEvent)=>{
-      const t=e.target;if(!(t instanceof this.root.ownerDocument.defaultView!.Element))return false;const rich=this.engine?.richText;const editing=rich?.showTextEdit&&rich.quill?.root?.contains(t);return !this.readonly&&this.mode==='map'&&this.presentIndex<0&&(editing||((t===this.canvas||t===this.root||this.canvas.contains(t))&&t.closest('.mw-editor')===this.root&&!t.closest('input,textarea,select,.mw-dialog,.mw-inspector')));
+      if (e.isComposing || e.keyCode === 229) return false;
+      const t=e.target;if(!(t instanceof this.root.ownerDocument.defaultView!.Element))return false;const rich=this.engine?.richText;const editing=rich?.showTextEdit&&rich.quill?.root?.contains(t);return !this.readonly&&this.mode==='map'&&this.presentIndex<0&&(editing||((t===this.canvas||t===this.root||this.canvas.contains(t))&&t.closest('.mw-editor')===this.root&&!t.closest('input,textarea,select,button,.mw-zoom,.mw-dialog,.mw-inspector')));
     },beforeShortcutRun:(key:string)=>{if(!['Control+z','Control+y'].includes(key))this.engine?.command.originAddHistory();return false;},enableEditFormulaInRichTextEdit:true,getKatexOutputType:()=> 'mathml',enableNodeTransitionMove:false,addHistoryOnInit:true,nodeTextEditZIndex:1000,exportPaddingX:30,exportPaddingY:30,errorHandler:(_code:string,error:Error)=>this.notice(error?.message||'导图操作失败'),rainbowLinesConfig:{open:!!safe.mwRainbow},beforeTextEdit:()=>!this.readonly});
     // Formula's default edit transform interpolates data-value into HTML.
     // Keep its normal formula parsing on save, but use text nodes on entry.
     this.engine.opt.transformRichTextOnEnterEdit=formulaHTMLForEditing;
-    stabilizeInsertHistory(this.engine.command,this.canvas.ownerDocument,[this.engine.opt.defaultInsertSecondLevelNodeText,this.engine.opt.defaultInsertBelowSecondLevelNodeText]);
+    stabilizeEditHistory(this.engine.command,this.canvas.ownerDocument,[this.engine.opt.defaultInsertSecondLevelNodeText,this.engine.opt.defaultInsertBelowSecondLevelNodeText], targets => this.canRemove(targets));
     this.engine.on('data_change',()=>{
       this.changed();
       if (this.mode !== 'map' && !this.outlineDraft) this.renderOutline();
@@ -143,14 +239,53 @@ export class MapEditor {
         this.active = target ? [target] : [];
       }
       this.showInspector();
+      if (this.compactPanelVisible()) this.revealSelection();
     });
-    this.engine.on('view_data_change',()=>{if(!this.presentation)this.changed();});
+    const syncZoom=zoomTools(this.canvas,this.engine.view);
+    this.engine.on('view_data_change',()=>{syncZoom();if(!this.presentation)this.changed();});
     this.engine.on('node_tree_render_end',()=>{this.decorate();this.updateMini();});
     this.engine.on('node_contextmenu',(e:MouseEvent,node:any)=>{e.preventDefault();if(this.readonly)return;this.active=[node];this.showInspector();this.showContext(e,node);});
     this.installRichTools();
     this.canvas.addEventListener('click',this.linkClick,true);this.cleanup.push(()=>this.canvas.removeEventListener('click',this.linkClick,true));
     this.canvas.addEventListener('pointerdown',()=>this.canvas.focus({preventScroll:true}));
-    this.root.addEventListener('keydown',e=>{if((e.target as HTMLElement).closest('.mw-editor')!==this.root)return;if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='s'){e.preventDefault();if(this.readonly)return;void options.onSave().catch(err=>this.notice(String(err)));}if(e.key==='Escape'){if(this.closeContext){e.stopPropagation();this.closeContext();this.canvas.focus({preventScroll:true});return;}if(this.closeSearch){this.closeSearch();e.stopPropagation();return;}if(this.presentIndex>=0)this.stopPresentation();else if(!this.exitZen.hidden)this.setZen(false);}if(this.presentIndex>=0&&['ArrowRight','ArrowLeft',' '].includes(e.key)&&!(e.key===' '&&(e.target as Element).closest('button'))){e.preventDefault();this.stepPresentation(e.key==='ArrowLeft'?-1:1);}});
+    const onBlank = (event: MouseEvent) => {
+      const target = event.target as Element;
+      if (target.closest('.mw-editor') !== this.root ||
+          !target.closest('.mw-canvas,.mw-outline') ||
+          target.closest('.smm-node,.mw-free-tree,.mw-minimap,.mw-zoom,.mw-outline-row,input,textarea,button,a,[contenteditable]')) return;
+      if (!this.closeSearch && !this.compactPanelVisible()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.type !== 'contextmenu') return;
+      if (this.closeSearch) this.closeSearch(false);
+      else this.dismissInspector();
+    };
+    // Preserve the selection while dismissing the top overlay, before the SVG handles a blank click.
+    body.addEventListener('mousedown', e => { if (e.button === 2) onBlank(e); },true);
+    body.addEventListener('contextmenu',onBlank,true);
+    this.root.addEventListener('keydown',e=>{
+      if ((e.target as HTMLElement).closest('.mw-editor')!==this.root || e.isComposing || e.keyCode===229) return;
+      if ((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='s') {
+        e.preventDefault();
+        if (!this.readonly) void options.onSave().catch(err=>this.notice(String(err)));
+      }
+      if (e.key==='Escape') {
+        if (this.closeContext) { this.closeContext(); this.canvas.focus({preventScroll:true}); }
+        else if (this.closeSearch) this.closeSearch();
+        else if (this.compactPanelVisible()) this.dismissInspector();
+        else if (this.presentIndex>=0) this.stopPresentation();
+        else if (!this.exitZen.hidden) this.setZen(false);
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (this.presentIndex>=0 && ['ArrowRight','ArrowLeft',' '].includes(e.key) &&
+          !(e.key===' ' && (e.target as Element).closest('button'))) {
+        e.preventDefault();
+        this.stepPresentation(e.key==='ArrowLeft'?-1:1);
+      }
+    });
     this.observer=new ResizeObserver(()=>{
       if(this.disposed||!this.root.clientWidth)return;
       const compact=this.root.clientWidth<=720;
@@ -161,28 +296,24 @@ export class MapEditor {
       }
       if(!this.canvas.clientWidth||!this.canvas.clientHeight)return;
       this.engine.resize();
-      if(crossed&&this.active[0]){
-        // The engine keeps its previous translation when a leaf splits.
-        // Shift only enough to bring the selected node back into the new pane.
-        const selected=this.active[0].group.node.getBoundingClientRect();
-        const pane=this.canvas.getBoundingClientRect();
-        if(selected.width&&selected.height){
-          const dx=Math.max(pane.left+8-selected.left,0)+Math.min(pane.right-8-selected.right,0);
-          const dy=Math.max(pane.top+8-selected.top,0)+Math.min(pane.bottom-8-selected.bottom,0);
-          this.engine.view.translateXY(dx,dy);
-        }
-      }
+      if (crossed || this.compactPanelVisible()) this.revealSelection();
     });
     this.observer.observe(this.root);
     this.observer.observe(this.canvas);
-    if(this.options.allowFreeTrees!==false){if(!Array.isArray(this.original.map.mwFreeTrees))this.original.map.mwFreeTrees=[];
     this.boardHistory=new BoardHistory(this.engine);
-    this.freeTrees=new FreeTreeBoard(this.canvas,{record:edit=>this.boardHistory!.record(edit),getTrees:()=>this.original.map.mwFreeTrees,onChange:()=>this.changed(),readonly:()=>this.readonly,createEditor:(host,map,onChange)=>{const child=new MapEditor(host,{schemaVersion:1,map},{...this.options,onHistory:undefined,onVaultPreview:undefined,onChange:doc=>onChange(doc.map),onSave:async()=>{this.flush();await this.options.onSave();},readonly:this.readonly,allowFreeTrees:false});return child;}});this.freeTrees.render();}
+    if(this.options.allowFreeTrees!==false){if(!Array.isArray(this.original.map.mwFreeTrees))this.original.map.mwFreeTrees=[];
+    this.freeTrees=new FreeTreeBoard(this.canvas,{record:edit=>this.boardHistory.record(edit),getTrees:()=>this.original.map.mwFreeTrees,onChange:()=>this.changed(),readonly:()=>this.readonly,createEditor:(host,map,onChange)=>{const child=new MapEditor(host,{schemaVersion:1,map},{...this.options,onHistory:undefined,onVaultPreview:undefined,onChange:doc=>onChange(doc.map),onSave:async()=>{this.flush();await this.options.onSave();},readonly:this.readonly,allowFreeTrees:false});return child;}});this.freeTrees.render();}
     this.installInertia();
-    this.showInspector();this.loading=false;this.root.classList.toggle('mw-readonly',this.readonly);this.setStatus('已载入 · Tab 添加子节点，Enter 添加同级');
+    this.showInspector();this.loading=false;this.root.classList.toggle('mw-readonly',this.readonly);this.setStatus('已载入');
   }
   private notice(text:string){this.options.onNotice?.(text);this.setStatus(text);}
-  setStatus(text:string){this.status.textContent=text;}
+  setStatus(text:string) {
+    this.status.textContent=text;
+    this.status.title=text;
+    this.status.dataset.state=/失败|冲突|未保存|无法|已删除|未覆盖/.test(text)?'error'
+      :/已保存|已载入|保存成功|自动保存到|完成$/.test(text)?'ok'
+      :/只读/.test(text)?'locked':/保存中|等待|有修改/.test(text)?'pending':'info';
+  }
   private linkClick=(event:MouseEvent)=>{const a=(event.target as Element).closest('a');if(!a)return;const url=a.getAttribute('href')||a.getAttribute('xlink:href')||'';event.preventDefault();event.stopPropagation();if(safeUrl(url))this.options.onOpenLink?.(url);};
   private getDisplayMap():any {
     let map={...this.engine.getData(true)};
@@ -200,6 +331,30 @@ export class MapEditor {
     this.showInspector();
     if(this.mode!=='map')this.renderOutline();
   }
+  private get editing():EditingEngine { return this.engine as EditingEngine; }
+
+  private canRemove(appointed:unknown) {
+    if (this.readonly || this.disposed) return false;
+    const explicit = Array.isArray(appointed) ? appointed : appointed ? [appointed] : [];
+    const nodes = explicit.length ? explicit as EditorNode[] : this.editing.renderer.activeNodeList;
+    if (!nodes.length) return false;
+    if (nodes.some(node => node.isRoot)) {
+      this.notice('中心主题不能删除');
+      return false;
+    }
+    if (this.searchHit && (nodes.length !== 1 || nodes[0].getData('uid') !== this.searchHit)) {
+      const name = plainText(nodes[0].getData('text') || '').slice(0, 28) || '未命名';
+      const count = flattenNodes(nodes[0].nodeData).length - 1;
+      const target = nodes.length > 1 ? nodes.length+' 个节点' : '「'+name+'」'+(count ? '及 '+count+' 个子节点' : '');
+      const message = '未删除'+target+'。请先选中此结果，或关闭搜索后操作。';
+      const status = this.searchPanel?.querySelector('[role=status]');
+      if (status) status.textContent = message;
+      this.notice(message);
+      return false;
+    }
+    return true;
+  }
+
   private command(name:string,...args:any[]) {
     if (this.readonly) return;
     this.commitOutline();
@@ -216,27 +371,20 @@ export class MapEditor {
           this.renderOutline();
           this.rows.focusTitle(id);
         } else {
-          this.engine.command.originAddHistory();
           this.engine.execCommand(name,[node]);
-          this.engine.command.originAddHistory();
           this.rows.select(this.engine.renderer.activeNodeList[0]?.getData('uid'));
           this.renderOutline();
         }
       });
       return;
     }
-    if (!insert && !['BACK','FORWARD'].includes(name)) this.engine.command.originAddHistory();
+    if (!insert && !['BACK','FORWARD','REMOVE_NODE'].includes(name)) this.engine.command.originAddHistory();
     if (insert && !args.length) {
       const selected = this.engine.renderer.activeNodeList || [];
       if (!selected.length || (name === 'INSERT_NODE' && selected.every((node:any) => node.isRoot))) {
         this.engine.execCommand('INSERT_CHILD_NODE',true,[this.engine.renderer.root]);
         return;
       }
-    }
-    // The engine treats deleting a selected root as deleting all its children.
-    if (name === 'REMOVE_NODE' && (args[0] ?? this.engine.renderer.activeNodeList).some((node:any) => node.isRoot)) {
-      this.notice('中心主题不能删除');
-      return;
     }
     this.engine.execCommand(name,...args);
     if (name === 'SET_NODE_DATA') this.engine.render();
@@ -249,26 +397,114 @@ export class MapEditor {
     if (!target) this.notice(`${reason ?? '原目标节点已删除或不可见'}，已取消${action}`);
     return target;
   }
-  private changeWhole(fn:(root:any)=>void, refreshOutline = true){if(this.readonly)return;const map=this.engine.getData(true);fn(map.root);this.engine.updateData(map.root);this.engine.command.addHistory();this.changed();if(refreshOutline&&this.mode!=='map')this.renderOutline();}
+  private changeWhole(fn:(root:MapNode)=>void, refreshOutline = true) {
+    if(this.readonly)return;
+    // A checkbox click is one independent undo step, even before the next animation frame.
+    const engine = this.editing;
+    engine.command.originAddHistory();
+    const {root} = engine.getData(true);
+    fn(root);
+    engine.updateData(root);
+    engine.command.originAddHistory();
+    this.changed();
+    if(refreshOutline && this.mode!=='map')this.renderOutline();
+  }
   private syncInspectorLayout() {
     this.root.classList.toggle('mw-compact',this.compact);
     this.inspector.hidden=!(this.compact?this.compactInspectorOpen:this.wideInspectorOpen);
     this.inspectorButton.setAttribute('aria-expanded',String(!this.inspector.hidden));
+    if (this.compactPanelVisible()) this.revealSelection();
+  }
+  private compactPanelVisible() {
+    return this.compact && !this.inspector.hidden && !!this.inspector.getClientRects().length;
+  }
+  private dismissInspector() {
+    this.compactInspectorOpen = false;
+    this.syncInspectorLayout();
+    this.inspectorButton.focus({preventScroll:true});
+  }
+  private revealSelection() {
+    // Pan only the minimum distance necessary. Keep the zoom and the active node.
+    if (!this.engine || !this.active[0] || this.mode !== 'map' || this.isEditingText()) return;
+    const group = (this.active[0] as EditorNode).group.node;
+    if (!group.isConnected) return;
+    const pane = this.canvas.getBoundingClientRect();
+    const right = this.compactPanelVisible() ? this.inspector.getBoundingClientRect().left : pane.right;
+    let rect = group.getBoundingClientRect();
+    if (rect.width > right-pane.left-16) {
+      rect = group.querySelector('.smm-richtext-node-wrap,.smm-text-node')?.getBoundingClientRect() ?? rect;
+    }
+    if (!rect.width || !rect.height || right<=pane.left) return;
+    const shift = (start:number,end:number,min:number,max:number) =>
+      end-start > max-min ? min-start : Math.max(min-start,0)+Math.min(max-end,0);
+    this.editing.view.translateXY(shift(rect.left,rect.right,pane.left+8,right-8),
+      shift(rect.top,rect.bottom,pane.top+8,pane.bottom-8));
   }
   private syncPaperAppearance(config?: {backgroundColor?: string; backgroundImage?: string}) {
     const customPaper=Boolean(config?.backgroundColor || (config?.backgroundImage && config.backgroundImage!=='none'));
     this.canvas.classList.toggle('mw-follow-host',!customPaper && this.original.map.mwFollowHostAppearance!==false);
+    const preset = [...presetThemes].find(([,theme]) => sameJSON(theme,config));
+    this.themeSelect.value = preset?.[0] ?? (config && Object.keys(config).length ? 'custom' : '');
+    this.themeSelect.options[this.themeSelect.options.length-1].hidden=this.themeSelect.value!=='custom';
+    this.refreshTheme();
   }
-  private theme(name:string){const p=palettes[name];if(!p||this.readonly)return;this.engine.setThemeConfig({backgroundColor:p[2],lineColor:p[0],root:{fillColor:p[0],color:paperInk(p[0]),fontSize:26,borderRadius:14},second:{fillColor:p[1],color:p[3],fontSize:18,borderRadius:10},node:{fillColor:p[2],color:p[3],fontSize:16}});this.syncPaperAppearance(this.engine.getCustomThemeConfig());this.showInspector();this.changed();}
+  private theme(name:string) {
+    const config=name===''?{}:presetThemes.get(name);
+    if(config)this.changeAppearance(name===''?true:(this.original.map as EditorAppearance).mwFollowHostAppearance,config);
+  }
+  private changeAppearance(follow:boolean|undefined, config?:object) {
+    if(this.readonly || this.disposed)return;
+    this.flush();
+    const original=this.original.map as EditorAppearance;
+    const baseline=this.baseline as EditorAppearance;
+    const before={
+      display:this.editing.getCustomThemeConfig(),
+      source:original.theme?.config??{},
+      follow:original.mwFollowHostAppearance,
+    };
+    const after={display:config??before.display,source:config??before.source,follow};
+    if(sameJSON(before,after))return;
+    const apply=(state:typeof before)=>{
+      // A preset replaces the complete configuration. Keep the original and
+      // safe display copies distinct so undo also restores imported metadata.
+      original.theme={...original.theme,config:state.source};
+      baseline.theme={...baseline.theme,config:state.display};
+      if(state.follow===undefined)delete original.mwFollowHostAppearance;
+      else original.mwFollowHostAppearance=state.follow;
+      this.editing.setThemeConfig(structuredClone(state.display));
+      this.syncPaperAppearance(state.display);
+      this.showInspector();
+      this.changed();
+    };
+    this.boardHistory.record({undo:()=>apply(before),redo:()=>apply(after)});
+    apply(after);
+  }
+  private setTask(uid:string,value:boolean|null) {
+    const target=this.editableTarget(uid,'待办修改');
+    if(!target)return;
+    this.command('SET_NODE_DATA',target,{mwTask:value});
+    this.editing.command.originAddHistory();
+    this.showInspector();
+  }
+  private taskActions(node:EditorNode,add:(label:string,action:()=>void)=>void) {
+    const uid=node.getData('uid');
+    const current=taskState(node.getData());
+    add(current===undefined?'添加待办':current?'标为未完成':'标为完成',()=>this.setTask(uid,current===false));
+    if(current!==undefined)add('移除待办',()=>this.setTask(uid,null));
+  }
   private showInspector(){
     this.renderInspector();
     if (this.readonly) {
-      for (const control of Array.from(this.inspector.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>('input,button,select'))) control.disabled = true;
+      for (const control of Array.from(this.inspector.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>('input,button:not(.mw-close-inspector),select'))) control.disabled = true;
     }
   }
   private inspectorSection(label: string) {
     const details=el('details',this.inspector,'mw-inspector-section');
-    el('summary',details,'',label);
+    const title=el('summary',details);
+    const icons:Record<string,Glyph>={'节点内容':'edit','样式':'style','分支工具':'branch','画布工具':'sliders'};
+    glyph(title,icons[label]);
+    el('span',title,'',label);
+    glyph(title,'down');
     details.open=this.openInspectorSections.has(label);
     details.addEventListener('toggle',()=>{
       if(!details.isConnected)return;
@@ -282,24 +518,48 @@ export class MapEditor {
     if(this.inspectorUid!==uid)this.inspector.scrollTop=0;
     this.inspectorUid=uid;
     this.inspector.replaceChildren();
-    el('h4',this.inspector,'',n?'节点属性':'画布工具');
+    const heading = el('div',this.inspector,'mw-inspector-heading');
+    glyph(heading,n?'sliders':'layers');
+    el('h4',heading,'',n?'节点属性':'画布工具');
+    const close = tool(heading,'close','×',()=>{
+      if (this.compact) this.dismissInspector();
+      else {
+        this.wideInspectorOpen=false;
+        this.syncInspectorLayout();
+        this.inspectorButton.focus({preventScroll:true});
+      }
+    },'关闭属性',true);
+    close.classList.add('mw-close-inspector');
     if(!n){
-      el('p',this.inspector,'mw-muted',this.readonly?'只读预览，可搜索、缩放和导出。':'双击编辑文字；拖动节点调整层级；按住 ⌘（Windows / Linux 用 Ctrl）点击多选。');
-      this.globalTools(el('div',this.inspector,'mw-inspector-controls'));
+      if (this.readonly) el('p',this.inspector,'mw-muted','只读预览，可搜索、缩放和导出。');
+      else {
+        const hints=el('div',this.inspector,'mw-hints');
+        for (const [name,key] of [['添加子节点','Tab'],['添加同级','Enter'],['编辑文字','双击节点']]) {
+          const line=el('div',hints);
+          el('span',line,'',name);
+          el('kbd',line,'',key);
+        }
+        hints.title='拖动节点调整层级，按住 ⌘ 或 Ctrl 点击多选';
+      }
+      this.globalTools(el('div',this.inspector,'mw-inspector-controls mw-canvas-tools'));
       return;
     }
     const applyToTarget = (command: string, ...args: unknown[]) => {
       const target = this.editableTarget(uid, '属性修改');
       if (target) this.command(command, target, ...args);
     };
-    el('p',this.inspector,'mw-selection',plainText(n.getData('text')||'').slice(0,90));
+    const preview=el('div',this.inspector,'mw-selected-name');
+    glyph(preview,'branch');
+    const nodeName=plainText(n.getData('text')||'')||'未命名节点';
+    el('p',preview,'mw-selection',nodeName.slice(0,90)).title=nodeName;
     const common=el('div',this.inspector,'mw-node-actions');
-    button(common,'标注气泡',()=>textDialog(this.root,'标注（可拖动）',n.getData('mwCallout')||'',v=>applyToTarget('SET_NODE_DATA',{mwCallout:v})));
-    button(common,'标记',()=>textDialog(this.root,'节点标记',n.getData('mwMarker')||'',v=>applyToTarget('SET_NODE_DATA',{mwMarker:v.slice(0,12)}),'可输入 emoji，例如 ⭐、⚠️、💡',false));
-    const task=taskState(n.getData());
-    button(common,task===undefined?'添加待办':'切换待办状态',()=>applyToTarget('SET_NODE_DATA',{mwTask:task===undefined?false:!task}));
-    button(common,'链接',()=>textDialog(this.root,'超链接',n.getData('hyperlink')||'',v=>{if(v&&!safeUrl(v))throw new Error('仅支持 http、https、mailto、Obsidian 和笔记链接');applyToTarget('SET_NODE_HYPERLINK',v,'');},'',false));
-    if(task!==undefined)button(common,'移除待办',()=>applyToTarget('SET_NODE_DATA',{mwTask:null}));
+    tool(common,'note','标注气泡',()=>textDialog(this.root,'标注（可拖动）',n.getData('mwCallout')||'',v=>applyToTarget('SET_NODE_DATA',{mwCallout:v})));
+    tool(common,'flag','标记',()=>textDialog(this.root,'节点标记',n.getData('mwMarker')||'',v=>applyToTarget('SET_NODE_DATA',{mwMarker:v.slice(0,12)}),'可输入 emoji，例如 ⭐、⚠️、💡',false));
+    this.taskActions(n,(label,action)=>{
+      const b=tool(common,'check',label,action);
+      if(label==='移除待办') b.classList.add('mw-remove-task');
+    });
+    tool(common,'link','链接',()=>textDialog(this.root,'超链接',n.getData('hyperlink')||'',v=>{if(v&&!safeUrl(v))throw new Error('仅支持 http、https、mailto、Obsidian 和笔记链接');applyToTarget('SET_NODE_HYPERLINK',v,'');},'',false));
     const content=this.inspectorSection('节点内容');
     button(content,'编辑文本',()=>{
       if(hasRichTitle(n.nodeData.data))this.editRichTitle(uid);
@@ -311,23 +571,28 @@ export class MapEditor {
     button(content,'描述',()=>textDialog(this.root,'节点描述',n.getData('mwDescription')||'',v=>applyToTarget('SET_NODE_DATA',{mwDescription:v})));
     button(content,'标签',()=>this.tagsDialog(n));
     const styles=this.inspectorSection('样式');
+    styles.classList.add('mw-node-style');
     const style=(key:string,label:string,type='text',fallback='')=>{
       const value=String(n.getStyle(key)||fallback);
       const input=field(styles,label,type==='color'?pickerColor(styles.ownerDocument,value):value,
         v=>applyToTarget('SET_NODE_STYLE',key,type==='number'?Number(v):v),type);
-      if(type==='color'&&(value==='transparent'||value.startsWith('rgba('))){
-        const colorName=value==='transparent'?'透明':value;
-        input.title=colorName;
-        const caption=el('small',input.parentElement!,'mw-color-caption',colorName);
-        caption.setAttribute('aria-hidden','true');
-      }
+      if(type==='color')colorPreview(input,label,value);
+      if(type==='text')input.title=value;
     };
     style('fillColor','背景','color','#e5f0f3');style('color','文字','color','#233d48');style('fontSize','字号','number','16');style('fontFamily','字体','text','system-ui');
     select(styles,[['rectangle','矩形'],['roundedRectangle','圆角'],['diamond','菱形'],['ellipse','椭圆'],['circle','圆形'],['parallelogram','平行四边形'],['octagonalRectangle','八角'],['outerTriangularRectangle','箭头'],['innerTriangularRectangle','凹箭头']],n.getStyle('shape')||'roundedRectangle',v=>applyToTarget('SET_NODE_SHAPE',v),'节点形状');
-    const swatches=el('div',styles,'mw-swatches');for(const c of ['#147d92','#9bc9b1','#d887aa','#e6ba75','#a59bd0','#edb4ac','#dde8f4','#c1d4bf','#b83b39','#f2e3c3','#576b87','#ffffff']){const b=button(swatches,'',()=>applyToTarget('SET_NODE_STYLE','fillColor',c),c);b.style.background=c;}
-    button(styles,'屏幕取色',async()=>{const Eye=(window as any).EyeDropper;if(!Eye){this.notice('当前内核不支持屏幕取色，可使用颜色选择器');return;}const result=await new Eye().open();applyToTarget('SET_NODE_STYLE','fillColor',result.sRGBHex);});
+    const swatches=el('div',styles,'mw-swatches');for(const c of ['#ede9ff','#dce9ff','#d1f1eb','#e4f2d9','#ffebc8','#fce0e7','#6953ce','#576b87','#147d92','#37745b','#ba605b','#ffffff']){const b=button(swatches,'',()=>{
+      applyToTarget('SET_NODE_STYLE','fillColor',c);
+      const input=styles.querySelector<HTMLInputElement>('input[type=color]');
+      if(input){input.value=c;input.dispatchEvent(new Event('input'));}
+      for (const swatch of Array.from(swatches.querySelectorAll('button')))swatch.setAttribute('aria-pressed',String(swatch===b));
+    },c);
+    b.setAttribute('aria-label','背景色 '+c);
+    b.setAttribute('aria-pressed',String(n.getStyle('fillColor')===c));
+    b.style.background=c;}
+    tool(styles,'eyedropper','屏幕取色',async()=>{const Eye=(window as any).EyeDropper;if(!Eye){this.notice('当前内核不支持屏幕取色，可使用颜色选择器');return;}const result=await new Eye().open();applyToTarget('SET_NODE_STYLE','fillColor',result.sRGBHex);});
     const advanced=this.inspectorSection('分支工具');
-    button(advanced,'节点文本逐行编号',()=>this.changeWhole(root=>{const target=flattenNodes(root).find(x=>x.node.data.uid===n.getData('uid'))?.node;if(target)applyLineNumbers(target,!target.data.mwOriginalLineText);}));
+    button(advanced,'节点文本逐行编号',()=>this.changeWhole(root=>{const target=flattenNodes(root).find(x=>x.node.data.uid===n.getData('uid'))?.node;if(target)applyLineNumbers(target);}));
     button(advanced,'关联线',()=>{if(!this.readonly)this.engine.associativeLine.createLine(n);});button(advanced,'概要',()=>this.command('ADD_GENERALIZATION'));button(advanced,'外框（含子节点）',()=>this.command('ADD_OUTER_FRAME',this.active,{fill:'rgba(20,125,146,0.08)',strokeColor:'#147d92'}));button(advanced,'外框（仅此节点）',()=>this.setNode({mwSelfFrame:!n.getData('mwSelfFrame')}));
     button(advanced,'格式刷',()=>this.engine.painter.startPainter());button(advanced,'聚焦此分支',()=>this.focus(n));button(advanced,n.getData('mwHideText')?'显示文字':'隐藏文字',()=>this.setNode({mwHideText:!n.getData('mwHideText')}));
     this.globalTools(this.inspectorSection('画布工具'));
@@ -340,14 +605,36 @@ export class MapEditor {
       check.type='checkbox';
       check.checked=this.original.map.mwFollowHostAppearance!==false;
       el('span',label,'','深色画布跟随 Obsidian');
-      check.addEventListener('change',()=>{
+      check.addEventListener('change',()=>this.changeAppearance(check.checked));
+    }else{
+      tool(host,'redo','恢复默认并跟随 Obsidian',()=>this.theme(''));
+    }
+    if (this.options.allowFreeTrees!==false) tool(host,'layers','＋ 自由树',()=>this.freeTrees?.add(newWorkspaceDocument('自由主题').map));
+    tool(host,'number','整树编号 / 还原',()=>this.changeWhole(root=>applyNumbering(root)));
+    const toggle=(name:string,key:string,apply:(enabled:boolean)=>void)=>{
+      const control=button(host,name,()=>{
         if(this.readonly)return;
-        this.original.map.mwFollowHostAppearance=check.checked;
-        this.syncPaperAppearance(paper);
+        const next=!this.original.map[key];
+        this.original.map[key]=next;
+        apply(next);
+        control.setAttribute('aria-pressed',String(next));
         this.changed();
       });
-    }
-    if(this.options.allowFreeTrees!==false)button(host,'＋ 自由树',()=>this.freeTrees?.add(createDocument('自由主题').map));button(host,'惯性拖动',()=>{if(this.readonly)return;this.original.map.mwInertia=!this.original.map.mwInertia;this.notice(this.original.map.mwInertia?'已开启惯性拖动':'已关闭惯性拖动');this.changed();});button(host,'整树编号 / 还原',()=>this.changeWhole(root=>applyNumbering(root,!root.data.mwOriginalText)));button(host,'彩虹连线',()=>{if(this.readonly)return;const enabled=!this.engine.opt.rainbowLinesConfig.open;this.engine.rainbowLines.updateRainLinesConfig({open:enabled});this.original.map.mwRainbow=enabled;this.changed();});button(host,'手绘风格',()=>{if(this.readonly)return;this.original.map.mwSketch=!this.original.map.mwSketch;this.decorate();this.changed();});button(host,'流动虚线',()=>{if(this.readonly)return;this.original.map.mwFlow=!this.original.map.mwFlow;this.decorate();this.changed();});button(host,'展开全部',()=>this.command('EXPAND_ALL'));button(host,'收起全部',()=>this.command('UNEXPAND_ALL'));button(host,'粘贴 Markdown / 文本',()=>textDialog(this.root,'粘贴大纲','',async v=>{const doc=await importFile('outline.md',new TextEncoder().encode(v));this.importDocument(doc,true);}));if(this.focused)button(host,'退出分支聚焦',()=>this.exitFocus());if(this.options.onAI)button(host,'AI 生成分支',()=>this.aiDialog());
+      control.classList.add('mw-toggle');
+      control.setAttribute('aria-pressed',String(!!this.original.map[key]));
+    };
+    toggle('惯性拖动','mwInertia',on=>this.notice(on?'已开启惯性拖动':'已关闭惯性拖动'));
+    toggle('彩虹连线','mwRainbow',open=>this.engine.rainbowLines.updateRainLinesConfig({open}));
+    toggle('手绘风格','mwSketch',()=>this.decorate());
+    toggle('流动虚线','mwFlow',()=>this.decorate());
+    tool(host,'expand','展开全部',()=>this.command('EXPAND_ALL'));
+    tool(host,'collapse','收起全部',()=>this.command('UNEXPAND_ALL'));
+    tool(host,'list','粘贴 Markdown / 文本',()=>textDialog(this.root,'粘贴大纲','',async v=>{
+      const doc=await importFile('outline.md',new TextEncoder().encode(v));
+      this.importDocument(doc,true);
+    }));
+    if(this.focused)tool(host,'redo','退出分支聚焦',()=>this.exitFocus());
+    if(this.options.onAI)tool(host,'bolt','AI 生成分支',()=>this.aiDialog());
   }
   private aiDialog() {
     const target=this.active[0]??this.engine.renderer.root;
@@ -436,7 +723,9 @@ export class MapEditor {
         });
         insert.disabled = !uid || !this.engine.renderer.findNodeByUid(uid);
         button(actions, '取消', dialog.close);
-        actions.querySelector<HTMLButtonElement>('button:enabled')?.focus();
+        const primary=actions.querySelector<HTMLButtonElement>('button:enabled:not(:last-child)');
+        primary?.classList.add('mw-primary');
+        (primary??actions.querySelector<HTMLButtonElement>('button:enabled'))?.focus();
       } catch (error) { this.notice(error instanceof Error ? error.message : String(error)); }
     };
     input.click();
@@ -482,6 +771,7 @@ export class MapEditor {
     panel.setAttribute('role', 'search');
     panel.setAttribute('aria-label', '搜索与替换');
     this.searchPanel = panel;
+    this.searchButton.setAttribute('aria-expanded','true');
     const fields = el('div', panel, 'mw-search-controls');
     const query = field(fields, '查找', '', () => {});
     const replace = field(fields, '替换为', '', () => {});
@@ -489,12 +779,14 @@ export class MapEditor {
     info.setAttribute('role', 'status');
     const preview = el('span', panel, 'mw-search-preview');
     preview.setAttribute('aria-label', '当前命中');
-    let selected: {uid: string; occurrence: number; source: string} | undefined;
+    let selected: {uid: string; occurrence: number; count:number; source: string; anchor:string} | undefined;
     let unpaint: (() => void) | undefined;
     let rowHighlight: HTMLElement | undefined;
     let request = 0;
     const clearHighlight = () => {
       request++;
+      this.searchHit = undefined;
+      choose.disabled = true;
       unpaint?.(); unpaint = undefined;
       rowHighlight?.classList.remove('mw-row-hit'); rowHighlight = undefined;
       preview.replaceChildren();
@@ -514,22 +806,20 @@ export class MapEditor {
       this.engine.off('node_tree_render_end', paintCurrent);
       this.engine.off('data_change', onData);
       this.canvas.removeEventListener('pointerdown', onBlank, true);
-      this.canvas.removeEventListener('contextmenu', onBlank, true);
       panel.remove();
       this.searchPanel = undefined;
+      this.searchButton.setAttribute('aria-expanded','false');
       this.closeSearch = undefined;
       if (restoreFocus) this.searchButton.focus({preventScroll:true});
     };
     const onBlank = (event: Event) => {
       const target = event.target as Element;
-      if (target.closest('.smm-node,.mw-free-tree,.mw-minimap')) return;
+      if (target.closest('.smm-node,.mw-free-tree,.mw-minimap,.mw-zoom')) return;
       if (event.type === 'pointerdown' && (event as PointerEvent).button !== 0) return;
-      if (event.type === 'contextmenu') { event.preventDefault(); event.stopPropagation(); }
       close(false);
     };
     this.closeSearch = close;
     this.canvas.addEventListener('pointerdown', onBlank, true);
-    this.canvas.addEventListener('contextmenu', onBlank, true);
     const total = (list: ReturnType<typeof nodeMatches>) => list.reduce((n, item) => n + item.count, 0);
     const summary = (list: ReturnType<typeof nodeMatches>) => `匹配 ${total(list)} 处，涉及 ${list.length} 个节点`;
     const locate = (list: ReturnType<typeof nodeMatches>, index: number, message = '') => {
@@ -542,12 +832,17 @@ export class MapEditor {
         if (occurrence >= match.count) { occurrence -= match.count; continue; }
         const uid = match.data.uid;
         if (!uid) return;
-        selected = {uid, occurrence, source:match.data.text};
+        const location = matchLocation(match.data,query.value,occurrence);
+        if (!location) return;
+        selected = {uid, occurrence, count:match.count, source:match.data.text, anchor:location.anchor};
+        this.searchHit = uid;
+        choose.disabled = this.readonly;
         info.textContent = `${message ? message + ' · ' : ''}${index + 1} / ${n} 处，共 ${list.length} 个节点`;
-        const snippet = matchExcerpt(match.data, query.value, occurrence);
+        const snippet = location.snippet;
         if (snippet) { preview.append(snippet[0]); el('mark',preview,'',snippet[1]); preview.append(snippet[2]); }
         if (this.mode !== 'map') {
           const row = Array.from(this.outline.querySelectorAll<HTMLElement>('[data-uid]')).find(el => el.dataset.uid === uid);
+          if (!row) choose.disabled = true;
           if (row) { rowHighlight = row; row.classList.add('mw-row-hit'); row.scrollIntoView({block:'nearest'}); }
           return;
         }
@@ -567,7 +862,10 @@ export class MapEditor {
       if (!selected) return -1;
       let start = 0;
       for (const item of list) {
-        if (selected.uid === item.data.uid && selected.source === item.data.text && selected.occurrence < item.count) return start + selected.occurrence;
+        if (selected.uid === item.data.uid && selected.count === item.count && selected.occurrence < item.count &&
+          (selected.source === item.data.text || matchLocation(item.data,query.value,selected.occurrence)?.anchor === selected.anchor)) {
+          return start + selected.occurrence;
+        }
         start += item.count;
       }
       return -1;
@@ -580,11 +878,42 @@ export class MapEditor {
     };
     const previous = button(fields,'上一处',()=>navigate(-1));
     const next = button(fields,'下一处',()=>navigate(1));
+    const commitDraft = () => {
+      if (this.readonly || !panel.isConnected || this.disposed) return false;
+      const rich = this.editing.richText;
+      if (this.composingOutline || (rich?.showTextEdit && rich.isCompositing)) {
+        info.textContent = '请先完成输入法选字';
+        return false;
+      }
+      this.commitOutline();
+      if (this.editing.renderer.textEdit.isShowTextEdit()) {
+        this.editing.renderer.textEdit.hideEditTextBox();
+        this.editing.command.originAddHistory();
+      }
+      return true;
+    };
+    const choose = button(fields,'选中此结果',()=>{
+      if (!commitDraft() || !selected) return;
+      const uid = selected.uid;
+      if (this.mode !== 'map') { this.selectOutlineRow(uid); return; }
+      const node = this.editing.renderer.findNodeByUid(uid);
+      if (!node) { info.textContent = '请重新定位搜索结果'; return; }
+      this.editing.renderer.clearActiveNodeList();
+      node.active();
+      this.canvas.focus({preventScroll:true});
+    });
+    choose.hidden = this.readonly;
     const apply = (all: boolean) => {
-      if (this.readonly) return;
+      // Committing can synchronously invalidate the hit via data_change. Never
+      // fall through to a different occurrence or let Quill overwrite our edit.
+      if (!commitDraft()) return;
       const root = this.engine.getData(), list = nodeMatches(root,query.value);
       const index = selectedIndex(list);
-      if (!all && index < 0) { locate(list,0); return; }
+      if (!all && index < 0) {
+        reset();
+        info.textContent = '原匹配已变化，请重新定位后替换';
+        return;
+      }
       let edits = 0, changedNodes = 0;
       for (const item of list) {
         if (!all && item.data.uid !== selected?.uid) continue;
@@ -613,6 +942,7 @@ export class MapEditor {
       every.disabled = !n;
     };
     const single = button(fields, '替换此处', () => apply(false));
+    single.classList.add('mw-primary');
     const every = button(fields, '全部替换', () => apply(true));
     if (this.readonly) { replace.parentElement!.hidden = single.hidden = every.hidden = true; single.disabled = every.disabled = true; }
     const reset = () => {
@@ -641,11 +971,11 @@ export class MapEditor {
         event.preventDefault(); event.stopPropagation(); navigate(event.shiftKey ? -1 : 1);
       }
     });
-    button(fields,'关闭',() => close());
+    tool(fields,'close','关闭',() => close(),'关闭',true);
     reset();
     query.focus();
   }
-  private setMode(mode:string){this.commitOutline();this.closeSearch?.(false);if(this.mode==='map'&&mode!=='map')this.rows.select(this.engine.renderer.activeNodeList[0]?.getData('uid'));this.mode=mode;this.modeSelect.value=mode;this.canvas.hidden=mode!=='map';this.outline.hidden=mode==='map';if(mode==='map'){this.engine.resize();}else this.renderOutline();}
+  private setMode(mode:string){this.commitOutline();this.closeSearch?.(false);if(this.mode==='map'&&mode!=='map')this.rows.select(this.engine.renderer.activeNodeList[0]?.getData('uid'));this.mode=mode;this.modeSelect.value=mode;this.refreshMode();this.selectView(mode);this.canvas.hidden=mode!=='map';this.outline.hidden=mode==='map';if(mode==='map'){this.engine.resize();}else this.renderOutline();}
   private commitOutline(): void {
     clearTimeout(this.outlineTimer);
     const commit = this.outlineDraft;
@@ -740,8 +1070,27 @@ export class MapEditor {
     if (this.disposed || this.mode === 'map') return;
     this.rows.render(this.engine.renderer.renderTree,this.mode === 'table',this.readonly);
   }
-  private focus(node:any){if(this.focused){this.notice('请先退出当前分支聚焦');return;}this.flush();this.focusRoot=this.engine.getData();this.focused=node.getData('uid');const subtree=flattenNodes(this.focusRoot).find(x=>x.node.data.uid===this.focused)!.node;this.focusHistory={history:this.engine.command.history,index:this.engine.command.activeHistoryIndex};this.engine.command.pause();this.engine.updateData(structuredClone(subtree));this.engine.command.clearHistory();this.engine.command.recovery();this.engine.command.originAddHistory();this.engine.view.fit();this.showInspector();}
-  private exitFocus(){if(!this.focused)return;this.flush();const boardEdits=this.boardHistory?.applied()??[];const root=this.getDisplayMap().root;this.focused=null;this.focusRoot=null;this.engine.command.pause();this.engine.updateData(root);if(this.focusHistory){this.engine.command.history=this.focusHistory.history;this.engine.command.activeHistoryIndex=this.focusHistory.index;}this.focusHistory=undefined;this.engine.command.recovery();this.engine.command.originAddHistory();for(const edit of boardEdits)this.boardHistory!.record(edit);this.engine.view.fit();this.changed();this.showInspector();}
+  private focus(node:EditorNode) {
+    if(this.focused){this.notice('请先退出当前分支聚焦');return;}
+    this.flush();
+    const full = this.editing.getData();
+    const uid=node.getData('uid');
+    const subtree=flattenNodes(full).find(x=>(x.node as MapNode).data.uid===uid)?.node as MapNode | undefined;
+    if (!subtree) { this.notice('无法定位分支，请重新选择节点'); return; }
+    this.focusRoot=full;
+    this.focused=uid;
+    this.focusHistory={history:this.editing.command.history,index:this.editing.command.activeHistoryIndex};
+    this.editing.command.pause();
+    // Losing the document version triggers a legacy HTML migration that
+    // silently edits the branch and inserts a spurious undo step on exit.
+    this.editing.updateData(structuredClone({...subtree,smmVersion:full.smmVersion as string | undefined}));
+    this.editing.command.clearHistory();
+    this.editing.command.recovery();
+    this.editing.command.originAddHistory();
+    this.editing.view.fit();
+    this.showInspector();
+  }
+  private exitFocus(){if(!this.focused)return;this.flush();const boardEdits=this.boardHistory.applied();const root=this.getDisplayMap().root;this.focused=null;this.focusRoot=null;this.engine.command.pause();this.engine.updateData(root);if(this.focusHistory){this.engine.command.history=this.focusHistory.history;this.engine.command.activeHistoryIndex=this.focusHistory.index;}this.focusHistory=undefined;this.engine.command.recovery();this.engine.command.originAddHistory();for(const edit of boardEdits)this.boardHistory.record(edit);this.engine.view.fit();this.changed();this.showInspector();}
   private decorate(){if(this.disposed)return;this.root.classList.toggle('mw-flow',!!this.original.map.mwFlow);this.root.classList.toggle('mw-sketch',!!this.original.map.mwSketch);const root=this.engine.renderer.root;if(!root)return;
     const svg=this.engine.svg.node as SVGSVGElement;let defs=svg.querySelector('defs');if(!defs){defs=document.createElementNS('http://www.w3.org/2000/svg','defs');svg.prepend(defs);}let filter=defs.querySelector('#mw-sketch-filter');if(!filter){filter=document.createElementNS('http://www.w3.org/2000/svg','filter');filter.id='mw-sketch-filter';const noise=document.createElementNS('http://www.w3.org/2000/svg','feTurbulence');noise.setAttribute('type','fractalNoise');noise.setAttribute('baseFrequency','.035');noise.setAttribute('numOctaves','3');noise.setAttribute('result','noise');const shift=document.createElementNS('http://www.w3.org/2000/svg','feDisplacementMap');shift.setAttribute('in','SourceGraphic');shift.setAttribute('in2','noise');shift.setAttribute('scale','1.8');filter.append(noise,shift);defs.append(filter);}
     // Store the ink and backing in SVG attributes so exports stay readable
@@ -749,8 +1098,10 @@ export class MapEditor {
     const paper=pickerColor(this.canvas.ownerDocument,this.engine.themeConfig.backgroundColor || '#ffffff');
     const ink=paperInk(paper);
     const backing=ink==='#ffffff'?'#283142':'#fff5d5';
+    const config=this.engine.getCustomThemeConfig();
+    const adaptiveInk=!config?.node?.color || sameJSON(config,irisTheme);
     const visit=(n:any)=>{const group=n.group?.node as SVGGElement|undefined;if(!group)return;group.querySelectorAll('.mw-node-decoration').forEach(x=>x.remove());const data=n.nodeData.data;group.classList.toggle('mw-hide-text',!!data.mwHideText);
-      group.classList.toggle('mw-adaptive-ink',!data.color && n.getStyle('fillColor')==='transparent' && !this.engine.getCustomThemeConfig()?.node?.color);
+      group.classList.toggle('mw-adaptive-ink',!data.color && n.getStyle('fillColor')==='transparent' && adaptiveInk);
       for(const line of n._lines||[])line.node.classList.add('smm-line');
       if(data.mwSelfFrame){const frame=document.createElementNS('http://www.w3.org/2000/svg','rect');frame.setAttribute('class','mw-node-decoration');for(const [k,v] of Object.entries({x:-6,y:-6,width:n.width+12,height:n.height+12,rx:8,fill:'none',stroke:'#147d92','stroke-width':1.5,'stroke-dasharray':'5 3'}))frame.setAttribute(k,String(v));group.prepend(frame);}
       const svgText=(text:string,x:number,y:number,cls='')=>{const t=document.createElementNS('http://www.w3.org/2000/svg','text');t.setAttribute('class',`mw-node-decoration ${cls}`);t.setAttribute('x',String(x));t.setAttribute('y',String(y));t.setAttribute('font-size',cls==='mw-marker'?'17':cls==='mw-task'?'19':'12');
@@ -764,7 +1115,7 @@ export class MapEditor {
         t.textContent=text;group.append(t);return t;};
       if(data.mwDescription)svgText(data.mwDescription.slice(0,90),8,n.height+15,'mw-description');
       if(data.mwMarker)svgText(data.mwMarker,n.width-10,-6,'mw-marker');
-      const task=taskState(data);if(task!==undefined){const t=svgText(task?'☑':'☐',-20,n.height/2+5,'mw-task');t.addEventListener('click',e=>{e.stopPropagation();if(!this.readonly){this.engine.execCommand('SET_NODE_DATA',n,{mwTask:!task});this.engine.render();}});}
+      const task=taskState(data);if(task!==undefined){const t=svgText(task?'☑':'☐',-20,n.height/2+5,'mw-task');t.addEventListener('click',e=>{e.stopPropagation();if(!this.readonly){this.setTask(n.getData('uid'),!task);}});}
       if(data.mwCallout){
         const label=svgText(`💬 ${data.mwCallout}`,data.mwCalloutX??n.width+18,data.mwCalloutY??14,'mw-callout');
         const bounds=label.getBBox();
@@ -820,14 +1171,14 @@ export class MapEditor {
     };
   }
   private updateMini(){if(this.disposed||!this.engine?.miniMap)return;try{const data=this.engine.miniMap.calculationMiniMap(150,90);const fragment=DOMPurify.sanitize(data.svgHTML,{USE_PROFILES:{svg:true,svgFilters:true},RETURN_DOM_FRAGMENT:true});this.mini.replaceChildren(fragment);const svg=this.mini.querySelector('svg');if(svg){const width=parseFloat(svg.getAttribute('width')||'0'),height=parseFloat(svg.getAttribute('height')||'0');if(width>0&&height>0)svg.setAttribute('viewBox',`0 0 ${width} ${height}`);svg.setAttribute('width','150');svg.setAttribute('height','90');}this.mini.onclick=()=>this.engine.view.fit();}catch{ /* minimap is ancillary during initial layout */ }}
-  private installRichTools(){const bar=el('div',this.root,'mw-richbar');bar.hidden=true;const format=(key:string,value?:any)=>{if(this.readonly)return;const rich=this.engine.richText,q=rich?.quill;if(!q)return;const range=q.getSelection()||rich.range;const current=range?q.getFormat(range.index,range.length):q.getFormat();const next=value??!current[key];if(range?.length)q.formatText(range.index,range.length,key,next);else q.format(key,next);q.focus();};
+  private installRichTools(){const bar=el('div',this.canvas.parentElement!,'mw-richbar');bar.hidden=true;const format=(key:string,value?:any)=>{if(this.readonly)return;const rich=this.engine.richText,q=rich?.quill;if(!q)return;const range=q.getSelection()||rich.range;const current=range?q.getFormat(range.index,range.length):q.getFormat();const next=value??!current[key];if(range?.length)q.formatText(range.index,range.length,key,next);else q.format(key,next);q.focus();};
     for(const [label,key] of [['B','bold'],['I','italic'],['U','underline'],['S','strike']]){const b=button(bar,label,()=>format(key));b.onmousedown=e=>e.preventDefault();}
     const color=el('input',bar);color.type='color';color.title='选中文字颜色';color.onchange=()=>format('color',color.value);
     const formula=button(bar,'公式',()=>{const q=this.engine.richText?.quill;if(!q)return;const index=q.getSelection()?.index||0;textDialog(this.root,'LaTeX 公式','',latex=>{q.insertEmbed(index,'formula',latex);q.setSelection(index+1);q.focus();},'例如 E=mc^2',false);});formula.onmousedown=e=>e.preventDefault();
     button(bar,'完成',()=>this.flush());this.engine.on('before_show_text_edit',()=>{bar.hidden=false;});this.engine.on('hide_text_edit',()=>{bar.hidden=true;});
     const saveRich=(event:KeyboardEvent)=>{if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='s'&&this.engine.richText?.showTextEdit&&event.target instanceof this.root.ownerDocument.defaultView!.Node&&this.engine.richText.quill?.root?.contains(event.target)){event.preventDefault();void this.options.onSave().catch(e=>this.notice(String(e)));}};window.addEventListener('keydown',saveRich);this.cleanup.push(()=>window.removeEventListener('keydown',saveRich));
   }
-  private installInertia(){let dragging=false,lastX=0,lastY=0,lastTime=0,vx=0,vy=0;const down=(e:PointerEvent)=>{cancelAnimationFrame(this.inertiaFrame);dragging=!!this.original.map.mwInertia&&!(e.target as Element).closest('.smm-node,.mw-free-tree,.mw-minimap')&&(e.button===0||e.button===2);lastX=e.clientX;lastY=e.clientY;lastTime=performance.now();vx=vy=0;};const move=(e:PointerEvent)=>{if(!dragging)return;const now=performance.now(),dt=Math.max(10,now-lastTime);vx=(e.clientX-lastX)/dt*16;vy=(e.clientY-lastY)/dt*16;lastX=e.clientX;lastY=e.clientY;lastTime=now;};const up=()=>{if(!dragging)return;dragging=false;if(performance.now()-lastTime>80)return;const step=()=>{if(this.disposed)return;vx*=.90;vy*=.90;this.engine.view.translateX(vx);this.engine.view.translateY(vy);if(Math.abs(vx)+Math.abs(vy)>.5)this.inertiaFrame=requestAnimationFrame(step);};this.inertiaFrame=requestAnimationFrame(step);};this.canvas.addEventListener('pointerdown',down);window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);this.cleanup.push(()=>{this.canvas.removeEventListener('pointerdown',down);window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);cancelAnimationFrame(this.inertiaFrame);});}
+  private installInertia(){let dragging=false,lastX=0,lastY=0,lastTime=0,vx=0,vy=0;const down=(e:PointerEvent)=>{cancelAnimationFrame(this.inertiaFrame);dragging=!!this.original.map.mwInertia&&!(e.target as Element).closest('.smm-node,.mw-free-tree,.mw-minimap,.mw-zoom')&&(e.button===0||e.button===2);lastX=e.clientX;lastY=e.clientY;lastTime=performance.now();vx=vy=0;};const move=(e:PointerEvent)=>{if(!dragging)return;const now=performance.now(),dt=Math.max(10,now-lastTime);vx=(e.clientX-lastX)/dt*16;vy=(e.clientY-lastY)/dt*16;lastX=e.clientX;lastY=e.clientY;lastTime=now;};const up=()=>{if(!dragging)return;dragging=false;if(performance.now()-lastTime>80)return;const step=()=>{if(this.disposed)return;vx*=.90;vy*=.90;this.engine.view.translateX(vx);this.engine.view.translateY(vy);if(Math.abs(vx)+Math.abs(vy)>.5)this.inertiaFrame=requestAnimationFrame(step);};this.inertiaFrame=requestAnimationFrame(step);};this.canvas.addEventListener('pointerdown',down);window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);this.cleanup.push(()=>{this.canvas.removeEventListener('pointerdown',down);window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);cancelAnimationFrame(this.inertiaFrame);});}
   private setZen(enabled: boolean) {
     this.closeSearch?.(false);
     this.root.classList.toggle('mw-zen', enabled);
@@ -887,7 +1238,17 @@ export class MapEditor {
       menu.remove();
       this.closeContext = undefined;
     };
-    const outside = (e: Event) => { if (!e.composedPath().includes(menu)) close(); };
+    const outside = (e: Event) => {
+      if (e.composedPath().includes(menu)) return;
+      if (e.composedPath().includes(this.canvas) && !(e.target as Element).closest('.smm-node,.mw-free-tree,.mw-minimap,.mw-zoom') &&
+          (e.type === 'contextmenu' || (e as PointerEvent).button === 2)) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.type !== 'contextmenu') return;
+        this.canvas.focus({preventScroll:true});
+      }
+      close();
+    };
     this.closeContext = close;
     const item = (label: string, action: () => void) => {
       const control = button(menu,label,()=>{close();this.canvas.focus({preventScroll:true});action();});
@@ -899,7 +1260,7 @@ export class MapEditor {
     item('添加同级',()=>this.command(node.isRoot?'INSERT_CHILD_NODE':'INSERT_NODE',true,[node]));
     item('删除节点',()=>this.command('REMOVE_NODE',[node])).disabled=!!node.isRoot;
     item('展开 / 收起',()=>this.command('SET_NODE_EXPAND',node,node.getData('expand')===false)).disabled=!node.nodeData.children?.length;
-    item('待办',()=>this.command('SET_NODE_DATA',node,{mwTask:false}));
+    this.taskActions(node,item);
     item('聚焦分支',()=>this.focus(node));
     item('关闭',()=>this.canvas.focus({preventScroll:true}));
     menu.addEventListener('focusout',event=>{
@@ -922,6 +1283,8 @@ export class MapEditor {
     menu.querySelector('button')?.focus({preventScroll:true});
   }
   exportDialog(){
+    this.flush();
+    const focused = this.focused;
     const dialog=createDialog(this.root,'导出导图');
     const format = el('select', dialog.box);
     format.setAttribute('aria-label', '导出格式');
@@ -939,43 +1302,187 @@ export class MapEditor {
       for (const [value, name] of formats) el('option', group, '', name).value = value;
     }
     format.value = 'png';
+    const scope = el('fieldset', dialog.box, 'mw-export-scope');
+    scope.hidden = !focused;
+    el('legend',scope,'','导出范围');
+    const name = 'mw-export-' + crypto.randomUUID();
+    const radio = (value: string, label: string) => {
+      const line = el('label',scope);
+      const input = el('input',line);
+      input.type = 'radio';
+      input.name = name;
+      input.value = value;
+      el('span',line,'',label);
+      return input;
+    };
+    const count = focused ? flattenNodes((this.engine as ExportEngine).getData(true).root).length : 0;
+    const total = focused ? flattenNodes((this.getDisplayMap() as ExportMap).root).length : 0;
+    const branch = radio('branch', `当前分支（${count} 个节点）`);
+    const full = radio('full', `整张导图（${total} 个节点）`);
     const help = el('p', dialog.box, 'mw-muted');
+    help.setAttribute('aria-live','polite');
     const describe = () => {
       const value = format.value;
-      if (value === 'chxmap' || value === 'json') help.textContent = '保留主树、自由树、标注和样式。.chxmap 可直接放进 Obsidian 笔记库打开。';
+      const backup = value === 'chxmap' || value === 'json';
+      branch.disabled = backup;
+      full.disabled = value === 'vault-png';
+      if (backup) help.textContent = '完整备份包含主树、自由树、标注和样式。' + (focused ? '包括聚焦范围外的内容。' : '.chxmap 可直接放进笔记库打开。');
       else if (value === 'vault-png') help.textContent = '将当前树的 PNG 存入源文件所在文件夹，随后可复制笔记嵌入链接。';
-      else if (['png','jpg','svg','pdf'].includes(value)) help.textContent = '导出当前树的画面。自由树可从各自的工具栏单独导出。';
-      else help.textContent = '转换为其他格式时主要保留树结构。完整备份请选择 .chxmap。';
+      else {
+        const range = focused && full.checked ? '包含聚焦范围外的节点。' : '';
+        help.textContent = range + (['png','jpg','svg','pdf'].includes(value)
+          ? '按节点展开状态生成画面。自由树请单独导出。'
+          : '包含所选范围内的折叠子节点。完整备份请选择 .chxmap。');
+      }
     };
-    format.onchange = describe;
-    describe();
+    const resetScope = () => {
+      // An explicit whole-document backup must not silently widen a later share.
+      full.checked = !focused || format.value === 'chxmap' || format.value === 'json';
+      branch.checked = !full.checked;
+      describe();
+    };
+    format.onchange = resetScope;
+    scope.onchange = describe;
+    resetScope();
     const submit=button(dialog.box,'导出',async()=>{
       if(submit.disabled)return;
       cancel.focus({preventScroll:true});
       submit.disabled=true;
       try {
+        if (focused !== this.focused) throw new Error('聚焦分支已改变，请重新导出');
         if (format.value === 'vault-png' && this.options.onVaultPreview) {
-          dialog.close();
           await this.options.onVaultPreview();
         } else {
-          await this.export(format.value);
-          dialog.close();
+          await this.export(format.value,full.checked);
         }
+        dialog.close();
       }
       finally {submit.disabled=false;}
     });
+    submit.classList.add('mw-primary');
     const cancel=button(dialog.box,'取消',dialog.close);
     format.focus();
   }
-  async svg():Promise<string>{this.flush();const result=await this.engine.doExport.getSvgData();result.node.css('background-color',this.engine.themeConfig.backgroundColor);return result.node.svg();}
-  async png():Promise<Uint8Array>{this.flush();const url=await this.engine.doExport.png('ChxMindMap');if(!url)throw new Error('PNG 导出失败');return new Uint8Array(await (await fetch(url)).arrayBuffer());}
-  async export(format:string){this.flush();this.notice('正在导出…');const name=(plainText(this.getDocument().map.root.data.text)||'思维导图').replace(/[\\/:*?"<>|]/g,'-').slice(0,80);
-    if(format==='svg'){download(await this.svg(),'image/svg+xml',`${name}.svg`);}
-    else if(['png','jpg','pdf'].includes(format)){this.flush();const png=await this.engine.doExport.png(name);if(!png)throw new Error('图像渲染失败');if(format==='pdf'){
-        const bounds=this.engine.draw.bbox();const links:any[]=[];const walk=(n:any)=>{if(n.getData('hyperlink'))links.push({x:n.left,y:n.top,width:n.width,height:n.height,url:this.options.resolveExportLink?.(n.getData('hyperlink'))||n.getData('hyperlink')});for(const child of n.children||[])walk(child);};walk(this.engine.renderer.root);
-        download(await exportLinkedPdf(png,bounds,links,30),'application/pdf',`${name}.pdf`);
-      }else if(format==='jpg'){const img=new Image();await new Promise<void>((resolve,reject)=>{img.onload=()=>resolve();img.onerror=()=>reject(new Error('JPG 转换失败'));img.src=png;});const canvas=document.createElement('canvas');canvas.width=img.width;canvas.height=img.height;const ctx=canvas.getContext('2d')!;ctx.fillStyle='#fff';ctx.fillRect(0,0,img.width,img.height);ctx.drawImage(img,0,0);const blob=await new Promise<Blob|null>(r=>canvas.toBlob(r,'image/jpeg',0.95));if(!blob)throw new Error('JPG 转换失败');download(new Uint8Array(await blob.arrayBuffer()),'image/jpeg',`${name}.jpg`);}else{const res=await fetch(png);download(new Uint8Array(await res.arrayBuffer()),'image/png',`${name}.png`);}}
-    else{const result=await exportFile(format,this.getDocument(),this.options.resolveExportLink);download(result.data,result.mime,`${name}.${result.extension}`);if(result.notice){this.notice('导出完成 · '+result.notice);return;}}this.notice('导出完成');
+  private exportDocument(full = false): MindMapDocument {
+    this.flush();
+    return this.focused && !full ? branchExportDocument((this.engine as ExportEngine).getData(true), this.focused) : this.getDocument();
+  }
+
+  /** The engine measures live SVG elements. Hidden outline/table canvases have zero bounds. */
+  private async withExportCanvas<T>(doc: MindMapDocument, render: (engine: ExportEngine) => Promise<T>): Promise<T> {
+    const draw = (editor: MapEditor) => {
+      const engine = editor.engine as ExportEngine;
+      const box = engine.draw.node.getBoundingClientRect();
+      if (this.disposed || !editor.canvas.isConnected || !(box.width > 0 && box.height > 0)) {
+        throw new Error('导图暂时无法测量，请在导图显示后重新导出');
+      }
+      return render(engine);
+    };
+    if (this.mode === 'map' && !this.focused && this.canvas.clientWidth && this.canvas.clientHeight) return draw(this);
+    // Use a read-only snapshot for alternate views/scopes. Never leave focus or
+    // unhide the live canvas, which would change selection, viewport and history.
+    const stage = el('div',this.root.ownerDocument.body,'mw-export-stage');
+    stage.inert = true;
+    let snapshot: MapEditor | undefined;
+    try {
+      const {root,layout,mwFollowHostAppearance} = doc.map as ExportMap;
+      const source = this.engine as ExportEngine;
+      const map = {root,layout,mwFollowHostAppearance,theme:{config:source.getCustomThemeConfig()},
+        mwRainbow:source.opt.rainbowLinesConfig?.open};
+      snapshot = new MapEditor(stage,{schemaVersion:1,map},{
+        readonly:true, allowFreeTrees:false, onChange:()=>{}, onSave:async()=>{},
+      });
+      const engine = snapshot.engine as ExportEngine;
+      const win = stage.ownerDocument.defaultView!;
+      await new Promise<void>((resolve,reject)=>{
+        const done = () => {
+          win.clearTimeout(timeout);
+          engine.off('node_tree_render_end',done);
+          resolve();
+        };
+        const timeout = win.setTimeout(()=>{
+          engine.off('node_tree_render_end',done);
+          reject(new Error('导图布局超时，请稍后重新导出'));
+        },30_000);
+        engine.on('node_tree_render_end',done);
+      });
+      return await draw(snapshot);
+    } finally {
+      snapshot?.destroy();
+      stage.remove();
+    }
+  }
+
+  async svg(doc = this.exportDocument()): Promise<string> {
+    return this.withExportCanvas(doc,async engine=>{
+      const result = await engine.doExport.getSvgData();
+      result.node.css('background-color',engine.themeConfig.backgroundColor);
+      return result.node.svg();
+    });
+  }
+  private async pngUrl(engine: ExportEngine): Promise<string> {
+    const url = await engine.doExport.png('ChxMindMap');
+    if (!url?.startsWith('data:image/png;base64,')) throw new Error('PNG 导出失败');
+    return url;
+  }
+  private pngBytes(url: string): Uint8Array {
+    const data = atob(url.slice('data:image/png;base64,'.length));
+    const bytes = new Uint8Array(data.length);
+    for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i);
+    return bytes;
+  }
+  async png(): Promise<Uint8Array> {
+    const url = await this.withExportCanvas(this.exportDocument(),engine=>this.pngUrl(engine));
+    return this.pngBytes(url);
+  }
+  async export(format: string, full = false) {
+    const doc = this.exportDocument(full || format === 'chxmap' || format === 'json');
+    const name = (plainText((doc.map as ExportMap).root.data.text)||'思维导图').replace(/[\\/:*?"<>|]/g,'-').slice(0,80);
+    this.notice('正在导出…');
+    try {
+      if (format === 'svg') {
+        download(await this.svg(doc),'image/svg+xml',name+'.svg');
+      } else if (format === 'pdf') {
+        const file = await this.withExportCanvas(doc,async engine=>{
+          const bounds = engine.draw.bbox();
+          const links: PdfNodeLink[] = [];
+          const walk = (node: RenderedNode) => {
+            const url = node.getData('hyperlink');
+            if (url) links.push({x:node.left,y:node.top,width:node.width,height:node.height,url:this.options.resolveExportLink?.(url)||url});
+            for (const child of node.children||[]) walk(child);
+          };
+          walk(engine.renderer.root);
+          return exportLinkedPdf(await this.pngUrl(engine),bounds,links,30);
+        });
+        download(file,'application/pdf',name+'.pdf');
+      } else if (format === 'png' || format === 'jpg') {
+        const url = await this.withExportCanvas(doc,engine=>this.pngUrl(engine));
+        if (format === 'jpg') {
+          const img = new Image();
+          await new Promise<void>((resolve,reject)=>{img.onload=()=>resolve();img.onerror=()=>reject(new Error('JPG 转换失败'));img.src=url;});
+          const canvas = el('canvas');
+          canvas.width=img.width;
+          canvas.height=img.height;
+          const ctx = canvas.getContext('2d')!;
+          ctx.fillStyle='#fff';
+          ctx.fillRect(0,0,img.width,img.height);
+          ctx.drawImage(img,0,0);
+          const blob = await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,'image/jpeg',0.95));
+          if (!blob) throw new Error('JPG 转换失败');
+          download(new Uint8Array(await blob.arrayBuffer()),'image/jpeg',name+'.jpg');
+        } else {
+          download(this.pngBytes(url),'image/png',name+'.png');
+        }
+      } else {
+        const result = await exportFile(format,doc,this.options.resolveExportLink);
+        download(result.data,result.mime,name+'.'+result.extension);
+        if (result.notice) { this.notice('导出完成 · '+result.notice); return; }
+      }
+      this.notice('导出完成');
+    } catch (error) {
+      this.setStatus('导出失败');
+      throw error;
+    }
   }
   destroy(){if(this.disposed)return;this.closeSearch?.(false);this.closeContext?.();this.freeTrees?.destroy();this.flush();this.disposed=true;clearTimeout(this.changeTimer);this.observer.disconnect();for(const fn of this.cleanup)fn();this.root.remove();if(this.engine)disposeEngine(this.engine,error=>this.options.onNotice?.(`导图关闭失败：${String(error)}`));}
 }
